@@ -101,6 +101,22 @@ describe("deleting an account", () => {
     expect((await api(`/api/clips/${ownerClip}`, { token: owner.token })).status).toBe(200);
   });
 
+  it("removes an account with more files than a query can name", async () => {
+    const who = await account(`many-${crypto.randomUUID()}@example.org`);
+    await env.DB.batch(
+      Array.from({ length: 250 }, (_, i) =>
+        env.DB.prepare(
+          "INSERT INTO blobs (id, user_id, chunks, size, created_at, attached_at) VALUES (?, ?, 1, 1, 1, 1)",
+        ).bind(`blob_many_${i}`, who.userId),
+      ),
+    );
+    const { authProof } = await openVault(PASSPHRASE, who.kdfSalt);
+    const gone = await api("/api/account", { method: "DELETE", token: who.token, body: { authProof } });
+    expect(gone.status).toBe(200);
+    expect(await count("SELECT COUNT(*) AS n FROM users WHERE id = ?", who.userId)).toBe(0);
+    expect(await count("SELECT COUNT(*) AS n FROM blobs WHERE user_id = ?", who.userId)).toBe(0);
+  });
+
   it("needs the passphrase's proof or the mailed code, not just a token", async () => {
     const email = `cy-${crypto.randomUUID()}@example.org`;
     const ada = await account(email);

@@ -1,0 +1,14 @@
+# The workflows pin each action to a commit, because a tag can be moved to
+# other code. This keeps the pins, and the version comments beside them,
+# current. npm and Cargo alerts come from the repository's security settings.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci

@@ -114,15 +114,18 @@ export async function usage(env: Env, account: Account, now = Date.now()) {
  * Delete blobs: their objects in R2 (free, and never refused), then their
  * rows. Objects first, so a failure leaves a row pointing at nothing rather
  * than an object nothing points at.
+ *
+ * The ids travel as one JSON value: D1 binds at most 100 to a query, and a
+ * purge or a deleted account can name far more.
  */
 export async function deleteBlobs(env: Env, ids: string[]): Promise<void> {
   const unique = [...new Set(ids.filter(Boolean))];
   if (!unique.length) return;
-  const placeholders = unique.map(() => "?").join(",");
+  const list = JSON.stringify(unique);
   const { results } = await env.DB.prepare(
-    `SELECT id, chunks FROM blobs WHERE id IN (${placeholders})`,
+    "SELECT id, chunks FROM blobs WHERE id IN (SELECT value FROM json_each(?))",
   )
-    .bind(...unique)
+    .bind(list)
     .all<{ id: string; chunks: number }>();
   const keys = results.flatMap((b) =>
     Array.from({ length: b.chunks }, (_, i) => chunkKey(b.id, i)),
@@ -130,8 +133,8 @@ export async function deleteBlobs(env: Env, ids: string[]): Promise<void> {
   for (let i = 0; i < keys.length; i += 1000) {
     await env.BLOBS.delete(keys.slice(i, i + 1000));
   }
-  await env.DB.prepare(`DELETE FROM blobs WHERE id IN (${placeholders})`)
-    .bind(...unique)
+  await env.DB.prepare("DELETE FROM blobs WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(list)
     .run();
 }
 
