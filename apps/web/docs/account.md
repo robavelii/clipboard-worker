@@ -38,8 +38,8 @@ confirm with it and the passphrase. The same command changes it, and the old
 address is told. Both are needed because the address alone can confirm a
 deletion, so a device on its own must never be able to move it.
 
-The server never says whether an address has an account: signing in with an
-unknown address fails the same way a wrong passphrase does.
+Signing in with an unknown address fails the same way a wrong passphrase does.
+Don't count on the server to hide that an address has an account, though.
 
 ## Exporting everything
 

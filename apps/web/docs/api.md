@@ -15,7 +15,8 @@ plaintext, but it never decrypts anything either. Treat the wire types in
 
 - JSON bodies, `content-type: application/json`.
 - **Authentication:** `Authorization: Bearer <device token>`. Endpoints marked
-  *open* below need none. The server stores tokens only as SHA-256 digests.
+  *open* below need none. The server stores tokens as SHA-256
+  digests ([one exception](security.md#tokens)).
 - **Errors** are JSON with a status: 400 bad input, 401 no or revoked token,
   403 wrong secret or proof, 404 not found, 409 conflict, 413 too large, 426
   agent too old, 429 rate limited or over budget, 503 not available here (for

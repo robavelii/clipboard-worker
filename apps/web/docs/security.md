@@ -5,15 +5,19 @@ description: What the encryption protects against, what it does not, and exactly
 
 # Security model
 
-ClipSync is built so that whoever runs the server cannot read your clipboard.
-This page says precisely what that covers.
+ClipSync is built so that the server stores and relays only what it cannot
+read. This page says precisely what that covers, and what it doesn't.
 
 ## What is protected
 
-Someone with your server's database, its file storage, or the account it runs
-on sees ciphertext and HMAC tags. They cannot read your clips. They cannot
-confirm a guess either ("was this clip `hunter2`?"), because a dedupe tag is an
+Someone with a copy of your server's database and file storage sees ciphertext
+and HMAC tags. They cannot read your clips without your passphrase, so
+[how hard it is to guess](#what-is-not-protected) matters. They cannot confirm a
+guess at a clip either ("was this clip `hunter2`?"), because a dedupe tag is an
 HMAC under a key they don't hold, not a plain digest.
+
+Someone who controls the running server, rather than a copy of its data, can do
+more: see [the server's own code](#what-is-not-protected).
 
 ## Keys
 
@@ -37,8 +41,9 @@ ciphertext into another clip's place. Devices refuse a clip whose header, row
 or dedupe tag disagree.
 
 The agent also refuses to apply a clip whose authenticated copy time is more
-than ten minutes old, so the server cannot replay an old clip onto your
-clipboard as a new copy.
+than ten minutes old, so the server cannot replay such a clip onto your
+clipboard as a new copy. Clips stored before authenticated envelopes have no
+copy time to check.
 
 ## Images and files
 
@@ -60,16 +65,18 @@ once.
 **By link.** ECDH over P-256 between the joining device's throwaway key and the
 approving device, with both public keys bound into the key derivation, so a
 swapped transcript derives a different key and fails closed. The server sees
-two public keys and a ciphertext. The one attack left is a server that swaps in
-its own public key, and that is what the six-digit fingerprint on both screens
-catches. Link requests expire in ten minutes; collecting the result works once.
+two public keys and a ciphertext. The six-digit fingerprint on both screens is
+there to catch a server that swaps in a public key of its own, so compare it
+before you approve. Link requests expire in ten minutes; collecting the result works once.
 
 Both secrets travel in the URL's fragment (after `#`), which browsers never
 send to a server.
 
 ## Tokens
 
-Device tokens are 256-bit random strings, stored only as SHA-256 digests.
+Device tokens are 256-bit random strings, stored as SHA-256 digests. The one
+exception is a device approved by link: the server holds its token until the
+device collects it or the request expires.
 Pairing codes, invite proofs, link pickups and socket tickets are stored the
 same way, and each single-use claim is one conditional write, so two claimants
 can't both win. The WebSocket authenticates with a separate single-use ticket
@@ -82,8 +89,8 @@ Revoking a device invalidates its token at once and closes its socket.
 Every device has a P-256 device key; the server has only the public half. A
 re-key generates a fresh vault key, wraps it under the passphrase, and seals a
 copy to each active device's public key and to the recovery key, binding the
-device id and key epoch into the derivation, so the server cannot hand one
-device another's copy or pass off an old key as new. Revoked devices get
+device id and key epoch into the derivation, so one device's copy does not open
+as another's. Revoked devices get
 nothing. The server refuses writes under a key the account has moved past.
 
 ## The recovery key
@@ -99,7 +106,7 @@ The endpoints anyone can call (first-account bootstrap, pairing, invite claims,
 and link requests) are rate-limited per client address. Pending
 link requests are capped per address, not globally, so no one can lock others
 out of linking. Sign-in stops accepting attempts for an hour after ten wrong
-ones, and never says whether an address has an account.
+ones. Don't count on the server to hide that an address has an account.
 
 ## The web app
 
@@ -107,10 +114,16 @@ The web app is served with a strict Content Security Policy (this origin only,
 no inline script or style), refuses to be framed, and sends no referrer. A phone
 can keep the vault key in browser storage, so script injection is the attack
 that matters, and those headers are there to stop it. Links in clips open only
-if they are `http` or `https`.
+if they are `http` or `https`. On Cloudflare it also tells browsers to use HTTPS
+only; behind your own proxy, add `Strict-Transport-Security` there if everything
+else on that host is on HTTPS too.
 
 ## What is not protected
 
+- **The server's own code.** The web app's code comes from the server. If the
+  server were compromised, it could send you a version that steals your key. The
+  agent doesn't have that problem for updates, which come from GitHub releases,
+  but its install script does come from the server.
 - **The device itself.** The agent keeps the vault key and its device key in
   `~/.config/clipsync/config.json`, mode 0600, so it can start unattended.
   Anyone who can read that file can read your clipboard directly anyway, so this
@@ -125,7 +138,9 @@ if they are `http` or `https`.
 - **The admin secret.** Whoever holds it can make the first account, mint
   invites, and, together with one of your enrolled devices, reset your
   passphrase. It cannot read clips.
-- **Weak passphrases.** PBKDF2 at 600,000 iterations slows guessing, but someone
-  holding the database can still try guesses offline against the wrapped key.
+- **Weak passphrases.** Whoever steals the database can guess passphrases
+  offline. The server keeps the salt and the wrapped vault key, and 600,000
+  rounds of PBKDF2 only slow the guessing down. Use a long passphrase: four or
+  more random words, or one your password manager makes.
 - **Older clips.** Clips stored before authenticated envelopes carry no header
   until a re-key re-encrypts them.
