@@ -21,8 +21,10 @@ import {
   openVault,
   recoveryProofOf,
   unwrapVaultKey,
+  vouchForKey,
   wrapVaultKey,
   type VaultKey,
+  type VouchedKey,
 } from "@clipsync/crypto";
 import type { Credentials, Platform } from "@clipsync/protocol";
 import { ApiClient, ApiRequestError } from "./index";
@@ -44,17 +46,27 @@ export async function setUpRecovery(
   }
   const recoveryKey = await generateRecoveryKey();
   const material = await createRecovery(recoveryKey, opts.account, opts.vaultKey, keyEpoch);
-  await api.setRecovery({ authProof: opened.authProof, ...material });
+  const voucher = await vouchForKey(opts.vaultKey, recoveryKeyOf(opts.account, keyEpoch, material.publicKey));
+  await api.setRecovery({ authProof: opened.authProof, ...material, voucher });
   return recoveryKey;
 }
 
+/** An account's recovery key, as its voucher names it. */
+export function recoveryKeyOf(account: string, epoch: number, publicKey: string): VouchedKey {
+  return { kind: "recovery", account, id: "", epoch, publicKey };
+}
+
 /**
- * The recovery key's public key, for a re-key to seal the new vault key to;
- * null when the account has none (or the server predates recovery keys).
+ * The recovery key's public key and its voucher, for a re-key to seal the new
+ * vault key to; null when the account has none (or the server predates
+ * recovery keys).
  */
-export async function recoveryPublicKey(api: ApiClient): Promise<string | null> {
+export async function recoveryPublicKey(
+  api: ApiClient,
+): Promise<{ publicKey: string; voucher: string | null } | null> {
   try {
-    return (await api.recoveryStatus()).publicKey;
+    const { publicKey, voucher } = await api.recoveryStatus();
+    return publicKey ? { publicKey, voucher: voucher ?? null } : null;
   } catch (err) {
     if (err instanceof ApiRequestError && err.status === 404) return null;
     throw err;

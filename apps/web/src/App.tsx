@@ -112,7 +112,7 @@ export function App() {
     if (!creds || !held) return Promise.resolve();
     refreshing.current ??= (async () => {
       try {
-        const next = await syncRing(new ApiClient("", creds.token), creds.deviceId, held);
+        const next = await syncRing(new ApiClient("", creds.token), creds, held);
         if (next !== held) setRing(next);
       } catch (err) {
         if (err instanceof NoSealedKeyError) setStranded(true);

@@ -491,3 +491,4 @@ export * from "./link";
 export * from "./invite";
 export * from "./device";
 export * from "./recovery";
+export * from "./voucher";

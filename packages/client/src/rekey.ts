@@ -14,8 +14,11 @@ import {
   sealForRecovery,
   sealVaultKeyForDevice,
   unwrapVaultKey,
+  verifyKeyVoucher,
+  vouchForKey,
   wrapVaultKey,
   type DeviceKeypair,
+  type VouchedKey,
 } from "@clipsync/crypto";
 import {
   MAX_REENCRYPT_BATCH,
@@ -23,7 +26,7 @@ import {
   type ReencryptItem,
 } from "@clipsync/protocol";
 import { ApiRequestError, type ApiClient } from "./index";
-import { recoveryPublicKey } from "./recovery";
+import { recoveryKeyOf, recoveryPublicKey } from "./recovery";
 import {
   currentKey,
   readClip,
@@ -34,17 +37,26 @@ import {
   type VaultRing,
 } from "./ring";
 
+/** A device's public key, as its voucher names it. */
+function deviceKeyOf(account: string, deviceId: string, epoch: number, publicKey: string): VouchedKey {
+  return { kind: "device", account, id: deviceId, epoch, publicKey };
+}
+
 /**
- * Register this device's public key so a re-key can seal to it. Returns false
+ * Register this device's public key so a re-key can seal to it, with a
+ * voucher for it under the current vault key (decisions §56). Returns false
  * against a Worker that predates device keys, so a client can ship before the
  * server does.
  */
 export async function registerDeviceKey(
   api: ApiClient,
   publicKey: string,
+  { account, deviceId, ring }: { account: string; deviceId: string; ring: VaultRing },
 ): Promise<boolean> {
+  const epoch = ring.current;
+  const voucher = await vouchForKey(currentKey(ring), deviceKeyOf(account, deviceId, epoch, publicKey));
   try {
-    await api.setDeviceKey(publicKey);
+    await api.setDeviceKey({ publicKey, voucher, epoch });
     return true;
   } catch (err) {
     if (err instanceof ApiRequestError && err.status === 404) return false;
@@ -65,13 +77,15 @@ export class NoSealedKeyError extends Error {
 /**
  * Pick up a re-key: fetch this device's sealed copy of the current vault key
  * and add it to the ring. Returns the ring as it was when there is nothing
- * newer.
+ * newer. Then vouches for this device's key under the new one, which the
+ * device that ran the re-key may not have been able to do.
  */
 export async function refreshVaultRing(
   api: ApiClient,
   keypair: DeviceKeypair | null,
   deviceId: string,
   ring: VaultRing,
+  account: string,
 ): Promise<VaultRing> {
   const { epoch, sealed } = await api.sealedVaultKey();
   if (ring.keys[String(epoch)]) return ring;
@@ -85,7 +99,10 @@ export async function refreshVaultRing(
     if (err instanceof DeviceSealError) throw new NoSealedKeyError(epoch);
     throw err;
   }
-  return withKey(ring, epoch, vaultKey);
+  const next = withKey(ring, epoch, vaultKey);
+  // Best effort: the key is what matters, and each start registers it again.
+  await registerDeviceKey(api, keypair.publicKey, { account, deviceId, ring: next }).catch(() => undefined);
+  return next;
 }
 
 export interface ReencryptResult {
@@ -218,6 +235,12 @@ export async function rekeyVault(
   const { devices } = await api.devices();
   const newKey = generateVaultKey();
   const toEpoch = keyEpoch + 1;
+  // A key vouched for under the old vault key is vouched for under the new
+  // one, so a device that is offline now still checks out at the next re-key.
+  const revouch = async (key: VouchedKey, voucher: string | null | undefined): Promise<{ voucher?: string }> =>
+    (await verifyKeyVoucher(currentKey(ring), key, voucher))
+      ? { voucher: await vouchForKey(newKey, { ...key, epoch: toEpoch }) }
+      : {};
   const sealedKeys = await Promise.all(
     devices
       .filter((d): d is Device & { publicKey: string } => Boolean(d.publicKey))
@@ -228,12 +251,16 @@ export async function rekeyVault(
           toEpoch,
           newKey,
         ),
+        ...(await revouch(deviceKeyOf(account, d.id, keyEpoch, d.publicKey), d.keyVoucher)),
       })),
   );
 
   // The recovery key, if there is one, is sealed the new key too (decisions §48).
   const recovery = await recoveryPublicKey(api);
-  const recoverySealed = recovery ? await sealForRecovery(recovery, account, toEpoch, newKey) : undefined;
+  const recoverySealed = recovery ? await sealForRecovery(recovery.publicKey, account, toEpoch, newKey) : undefined;
+  const recoveryVoucher = recovery
+    ? (await revouch(recoveryKeyOf(account, keyEpoch, recovery.publicKey), recovery.voucher)).voucher
+    : undefined;
 
   const rotated = await api.rotateVault({
     fromEpoch: keyEpoch,
@@ -242,6 +269,7 @@ export async function rekeyVault(
     wrappedVaultKey: await wrapVaultKey(opened.kek, newKey),
     sealedKeys,
     ...(recoverySealed ? { recoverySealed } : {}),
+    ...(recoveryVoucher ? { recoveryVoucher } : {}),
   });
 
   const next = withKey(ring, rotated.epoch, newKey);

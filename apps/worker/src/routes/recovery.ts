@@ -31,7 +31,7 @@ import {
   type SetRecoveryRequest,
 } from "@clipsync/protocol";
 import type { AuthVars } from "../auth";
-import { PUBLIC_KEY_PATTERN, type UserRow } from "../db";
+import { KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, type UserRow } from "../db";
 import { sha256, timingSafeEqual } from "../ids";
 import { rateLimit } from "../limits";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
@@ -77,11 +77,16 @@ const wrongKey = () => new HTTPException(403, { message: "the email or the recov
 export const accountRecoveryRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
 
   .get("/", async (c) => {
-    const row = await c.env.DB.prepare("SELECT recovery_public_key, recovery_epoch, key_epoch FROM users WHERE id = ?")
+    const row = await c.env.DB.prepare("SELECT recovery_public_key, recovery_voucher, recovery_epoch, key_epoch FROM users WHERE id = ?")
       .bind(c.var.device.userId)
-      .first<{ recovery_public_key: string | null; recovery_epoch: number | null; key_epoch: number }>();
+      .first<{ recovery_public_key: string | null; recovery_voucher: string | null; recovery_epoch: number | null; key_epoch: number }>();
     if (!row) throw new HTTPException(500, { message: "account missing" });
-    return c.json<RecoveryStatus>({ publicKey: row.recovery_public_key, epoch: row.recovery_epoch, keyEpoch: row.key_epoch });
+    return c.json<RecoveryStatus>({
+      publicKey: row.recovery_public_key,
+      voucher: row.recovery_voucher,
+      epoch: row.recovery_epoch,
+      keyEpoch: row.key_epoch,
+    });
   })
 
   /** Set or replace it, with the passphrase's proof, for the current vault key. */
@@ -99,13 +104,17 @@ export const accountRecoveryRoutes = new Hono<{ Bindings: Env; Variables: AuthVa
     if (typeof body.recoveryHash !== "string" || !HASH.test(body.recoveryHash)) {
       throw new HTTPException(400, { message: "recoveryHash must be a base64url SHA-256" });
     }
+    const voucher = body.voucher ?? null;
+    if (voucher !== null && (typeof voucher !== "string" || !KEY_VOUCHER_PATTERN.test(voucher))) {
+      throw new HTTPException(400, { message: "voucher must be an m1 voucher" });
+    }
     const userId = c.var.device.userId;
     const set = await c.env.DB.prepare(
       `UPDATE users SET recovery_public_key = ?, recovery_private = ?, recovery_sealed = ?,
-                        recovery_epoch = ?, recovery_hash = ?
+                        recovery_epoch = ?, recovery_hash = ?, recovery_voucher = ?
         WHERE id = ? AND auth_hash = ? AND key_epoch = ?`,
     )
-      .bind(body.publicKey, wrapped, sealed, epoch, body.recoveryHash, userId, await sha256(body.authProof), epoch)
+      .bind(body.publicKey, wrapped, sealed, epoch, body.recoveryHash, voucher, userId, await sha256(body.authProof), epoch)
       .run();
     if (!set.meta.changes) {
       const user = await c.env.DB.prepare("SELECT key_epoch FROM users WHERE id = ?").bind(userId).first<{ key_epoch: number }>();
@@ -128,7 +137,7 @@ export const accountRecoveryRoutes = new Hono<{ Bindings: Env; Variables: AuthVa
     }
     const removed = await c.env.DB.prepare(
       `UPDATE users SET recovery_public_key = NULL, recovery_private = NULL, recovery_sealed = NULL,
-                        recovery_epoch = NULL, recovery_hash = NULL
+                        recovery_epoch = NULL, recovery_hash = NULL, recovery_voucher = NULL
         WHERE id = ? AND auth_hash = ?`,
     )
       .bind(c.var.device.userId, await sha256(body.authProof))

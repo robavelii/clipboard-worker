@@ -27,6 +27,8 @@ export interface DeviceRow {
   revoked_at: number | null;
   /** Long-term ECDH public key; null until the device registers one. */
   public_key: string | null;
+  /** The voucher for it, which only the account's devices can check (§56). */
+  key_voucher: string | null;
 }
 
 export interface ClipRow {
@@ -52,6 +54,7 @@ export function toDevice(row: DeviceRow): Device {
     createdAt: row.created_at,
     lastSeen: row.last_seen,
     publicKey: row.public_key,
+    keyVoucher: row.key_voucher,
   };
 }
 
@@ -100,3 +103,6 @@ export async function adminUser(db: D1Database): Promise<UserRow | null> {
 
 /** Raw P-256 point, base64url: 65 bytes -> 87 characters. */
 export const PUBLIC_KEY_PATTERN = /^[A-Za-z0-9_-]{87}$/;
+
+/** A voucher for a public key: "m1." and an HMAC-SHA256, base64url (§56). */
+export const KEY_VOUCHER_PATTERN = /^m1\.[A-Za-z0-9_-]{43}$/;

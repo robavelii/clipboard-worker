@@ -2058,3 +2058,40 @@ Traps:
   be sent back as a new copy. The `applied` counter covers the check too.
 - This is only as good as the marks. An app that sets none looks like any
   other copy.
+
+## 56. Public keys come with a voucher
+
+A re-key seals the new vault key to the public keys the server lists: one per
+device, and the recovery key's. Each of those now comes with a voucher, a MAC
+over the key, the account, the device and the epoch, made with a key derived
+from the vault key. Every device can make and check one. The server stores
+them and can do neither.
+
+**The vault key vouches, not a signature.** Every device already holds the
+vault key, so nothing has to be enrolled, exchanged or shown to a person. The
+limit is that it says "something holding the vault key", not which device.
+Telling devices apart would take a signing key each, which can come later.
+
+**One per epoch.** A re-key exists to leave a device behind, and that device
+still holds the old vault key. So a voucher made with the old key counts for
+nothing afterwards.
+
+**The re-key carries them forward.** The device running it holds both keys, so
+it checks each voucher under the old one and makes the next under the new.
+Without that, a device that slept through one re-key would have none at the
+next. A key it can't check gets no new voucher, and that device makes its own
+when it picks the re-key up.
+
+**Published first, relied on later.** The web app updates when the server
+deploys, agents when a release is tagged. So clients publish vouchers first,
+and re-keys come to rely on them once every device has had time to update.
+
+Traps:
+- An older client registers its key on every start and sends no voucher. That
+  must not wipe one a newer client made, so it stays while the key is the same.
+  A different key drops it.
+- A device that missed a re-key registers its key before it hears of it. Its
+  voucher is for the old epoch and must not replace the one the re-key made,
+  so the request names the epoch and the server keeps only the current one's.
+- A recovery key made before this has no voucher, and devices must not add one
+  later. Making a new recovery key gives it one.

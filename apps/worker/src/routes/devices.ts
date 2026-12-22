@@ -12,7 +12,7 @@ import type {
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
 import { rateLimit } from "../limits";
-import { getUserById, PUBLIC_KEY_PATTERN, toDevice, type DeviceRow } from "../db";
+import { getUserById, KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, toDevice, type DeviceRow } from "../db";
 import { newPairCode, normalisePairCode, sha256 } from "../ids";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
 
@@ -93,7 +93,10 @@ export const deviceRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
    * Register this device's long-term public key, so a re-key can seal the new
    * vault key to it. Replacing it is allowed: a browser that lost its
    * IndexedDB, or an agent whose config was rewritten, needs a new one, and
-   * the token already proves this is the device.
+   * the token already proves this is the device. What it can't prove is that
+   * the device holds the vault key: that is what the voucher shows the
+   * others (decisions §56). One for an epoch the account has left, or not
+   * reached, is dropped, and a new key never keeps the old key's.
    */
   .put("/me/key", requireDevice, async (c) => {
     const body = await c.req
@@ -107,8 +110,20 @@ export const deviceRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         message: "publicKey must be a raw P-256 point in base64url",
       });
     }
-    await c.env.DB.prepare("UPDATE devices SET public_key = ? WHERE id = ?")
-      .bind(body.publicKey, c.var.device.deviceId)
+    const { voucher = null, epoch = null } = body;
+    if (voucher !== null && (typeof voucher !== "string" || !KEY_VOUCHER_PATTERN.test(voucher) || !Number.isSafeInteger(epoch))) {
+      throw new HTTPException(400, { message: "voucher must be an m1 voucher, with the epoch it is for" });
+    }
+    await c.env.DB.prepare(
+      `UPDATE devices SET
+         key_voucher = CASE
+           WHEN ?2 IS NOT NULL AND ?3 = (SELECT key_epoch FROM users WHERE id = devices.user_id) THEN ?2
+           WHEN public_key = ?1 THEN key_voucher
+         END,
+         public_key = ?1
+       WHERE id = ?4`,
+    )
+      .bind(body.publicKey, voucher, epoch, c.var.device.deviceId)
       .run();
     return c.json({ ok: true });
   })

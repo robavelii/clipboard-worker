@@ -322,10 +322,10 @@ export class ApiClient {
   }
 
   /** Register this device's long-term public key, for re-keys to seal to. */
-  setDeviceKey(publicKey: string): Promise<{ ok: boolean }> {
+  setDeviceKey(body: SetDeviceKeyRequest): Promise<{ ok: boolean }> {
     return this.request("/api/devices/me/key", {
       method: "PUT",
-      body: JSON.stringify({ publicKey } satisfies SetDeviceKeyRequest),
+      body: JSON.stringify(body),
     });
   }
 

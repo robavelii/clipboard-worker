@@ -193,17 +193,17 @@ async function forgetDeviceKey(deviceId: string): Promise<void> {
  */
 export async function syncRing(
   api: ApiClient,
-  deviceId: string,
+  { deviceId, userId }: Pick<Credentials, "deviceId" | "userId">,
   ring: VaultRing,
 ): Promise<VaultRing> {
   let keypair: DeviceKeypair | null = null;
   try {
     keypair = await deviceKeypair(deviceId);
-    await registerDeviceKey(api, keypair.publicKey);
+    await registerDeviceKey(api, keypair.publicKey, { account: userId, deviceId, ring });
   } catch (err) {
     if (keypair) throw err; // the network, not IndexedDB
   }
-  const next = await refreshVaultRing(api, keypair, deviceId, ring);
+  const next = await refreshVaultRing(api, keypair, deviceId, ring, userId);
   if (next !== ring) cacheRing(next);
   return next;
 }
