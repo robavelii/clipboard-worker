@@ -54,24 +54,28 @@ export async function purgeExpired(env: Env, now: number): Promise<PurgeResult> 
     env.DB.prepare(
       `DELETE FROM clips
         WHERE pinned = 0 AND expires_at IS NOT NULL AND expires_at < ?
-        RETURNING id, user_id, blob_id`,
+        RETURNING id, user_id`,
     ).bind(now),
     ...expireLinkRequests(env.DB, now),
     env.DB.prepare("DELETE FROM invites WHERE expires_at < ?").bind(now),
   ]);
 
-  const deleted = (clips?.results ?? []) as { id: string; user_id: string; blob_id: string | null }[];
+  const deleted = (clips?.results ?? []) as { id: string; user_id: string }[];
 
-  // Their bytes in R2, and uploads nothing adopted. R2 deletes are free.
-  const { results: orphans } = await env.DB.prepare(
-    "SELECT id FROM blobs WHERE attached_at IS NULL AND created_at < ?",
+  // Files no clip holds: those of the clips just deleted, any an earlier run
+  // or request left behind when it stopped between a clip and its file, and
+  // uploads nothing adopted. A clip and its file's attached_at are written in
+  // one batch, so a file being adopted is never seen without its clip. R2
+  // deletes are free.
+  const { results: unheld } = await env.DB.prepare(
+    `SELECT id FROM blobs
+      WHERE (attached_at IS NULL AND created_at < ?)
+         OR (attached_at IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM clips WHERE clips.blob_id = blobs.id))`,
   )
     .bind(now - ORPHAN_BLOB_MS)
     .all<{ id: string }>();
-  const blobIds = [
-    ...deleted.map((row) => row.blob_id).filter((id): id is string => Boolean(id)),
-    ...orphans.map((row) => row.id),
-  ];
+  const blobIds = unheld.map((row) => row.id);
   await deleteBlobs(env, blobIds);
   const byUser = new Map<string, string[]>();
   for (const row of deleted) {
