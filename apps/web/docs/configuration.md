@@ -32,6 +32,7 @@ XDG_CONFIG_HOME=~/.config/clipsync-staging clipsync login --url https://staging.
 | `CLIPSYNC_WATCH` | `off` | poll the clipboard instead of listening for changes |
 | `CLIPSYNC_IMAGES` | `off` | don't sync copied images |
 | `CLIPSYNC_FILES` | `off` | don't send files copied in a file manager |
+| `CLIPSYNC_SECRETS` | `on` | send copies marked secret too, such as passwords from a password manager |
 | `CLIPSYNC_RECEIVE_FILES` | `on` | save other devices' files here, ready to paste |
 | `CLIPSYNC_RECEIVE_DIR` | a directory | where received files go |
 | `CLIPSYNC_AUTO_UPDATE` | `off` | stop the daily update check |

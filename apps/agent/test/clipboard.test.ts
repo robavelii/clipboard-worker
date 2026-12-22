@@ -53,6 +53,20 @@ describe("macOS backend", () => {
     await macos.write("x");
     expect(await readFile(join(dir, "locale"), "utf8")).toBe("");
   });
+
+  // The script itself runs in native-clipboard.test.ts, on a Mac.
+  it("takes only a plain answer on whether a copy is secret", async () => {
+    const answer = async (script: string) => {
+      await writeFile(join(dir, "osascript"), `#!/bin/sh\n${script}\n`);
+      await chmod(join(dir, "osascript"), 0o755);
+      process.env.PATH = `${dir}:${saved.PATH}`;
+      return macos.isSecret!();
+    };
+    expect(await answer("echo secret")).toBe(true);
+    expect(await answer("echo ordinary")).toBe(false);
+    await expect(answer("echo broken >&2; exit 1")).rejects.toThrow(/broken/);
+    await expect(answer("exit 0")).rejects.toThrow();
+  });
 });
 
 /**
@@ -60,7 +74,8 @@ describe("macOS backend", () => {
  * makes it misbehave: `crlf` hands text back with CRLF as Windows does,
  * `die` exits after one reply, `mute` never answers. Like the real one, it
  * answers "OK =" to an image request when nothing was written since the last.
- * FAKE_FILES holds copied files' paths, separated by "|".
+ * FAKE_FILES holds copied files' paths, separated by "|"; FAKE_SECRET marks
+ * what is on the clipboard as secret.
  */
 const FAKE_HELPER = `
 const mode = process.env.FAKE_MODE ?? "";
@@ -97,6 +112,8 @@ process.stdin.on("data", (d) => {
     } else if (line.startsWith("P ")) {
       files = Buffer.from(line.slice(2), "base64").toString().split("\\n").join("|");
       seq++; changed(); process.stdout.write("OK\\n");
+    } else if (line === "S") {
+      process.stdout.write(process.env.FAKE_SECRET ? "OK 1\\n" : "OK 0\\n");
     } else if (line === "L") {
       watching = true;
       process.stdout.write("OK\\n");
@@ -183,6 +200,13 @@ describe("Windows backend", () => {
 
   it("lists no files when none were copied", async () => {
     expect(await make().readFiles!()).toEqual([]);
+  });
+
+  it("asks the helper whether a copy is marked secret", async () => {
+    expect(await make().isSecret!()).toBe(false);
+    backend!.close!();
+    process.env.FAKE_SECRET = "1";
+    expect(await make().isSecret!()).toBe(true);
   });
 
   it("puts a received file on the clipboard for Explorer to paste", async () => {
@@ -292,6 +316,20 @@ cat "$d/$(printf '%s' "$t" | sed 's#/#_#')"
       "text/uri-list": "file:///home/rob/Downloads/hadra%20photo.jpg\r\n",
     });
     expect(await clip.readFiles!()).toEqual(["/home/rob/Downloads/hadra photo.jpg"]);
+  });
+
+  it("knows a password manager's copy from an ordinary one", async () => {
+    const hint = "x-kde-passwordManagerHint";
+    expect(await (await offer({ "text/plain": "pw", [hint]: "secret" })).isSecret!()).toBe(true);
+    // The hint is defined by its value; only "secret" asks for privacy.
+    expect(await (await offer({ "text/plain": "x", [hint]: "public" })).isSecret!()).toBe(false);
+    expect(await (await offer({ "text/plain": "x" })).isSecret!()).toBe(false);
+    expect(await (await offer({})).isSecret!()).toBe(false);
+  });
+
+  it("treats a hint it cannot read as secret", async () => {
+    const clip = await offer({ "text/plain": "pw", "x-kde-passwordManagerHint": "" });
+    expect(await clip.isSecret!()).toBe(true);
   });
 
   it("treats an empty clipboard as empty, not as a failure", async () => {
@@ -425,6 +463,18 @@ describe.skipIf(!hasXclip)("X11 backend", () => {
     expect(await clip.read()).toBe("plain text");
     expect(await clip.readImage!()).toBeNull();
     expect(await clip.readFiles!()).toEqual([]);
+  });
+
+  it("knows a password manager's copy from an ordinary one", async () => {
+    process.env.CLIPSYNC_CLIPBOARD = "x11";
+    const clip = await detectClipboard();
+    execFileSync("xclip", ["-selection", "clipboard", "-t", "x-kde-passwordManagerHint", "-i"], {
+      input: "secret",
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    expect(await clip.isSecret!()).toBe(true);
+    await clip.write("plain text");
+    expect(await clip.isSecret!()).toBe(false);
   });
 
   it("reads files from a uri list", async () => {

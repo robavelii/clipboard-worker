@@ -222,6 +222,10 @@ export class Daemon {
   private readonly images: boolean;
   /** Whether files copied in a file manager are sent (CLIPSYNC_FILES=off stops it). */
   private readonly files: boolean;
+  /** Whether copies marked secret are sent like any other (CLIPSYNC_SECRETS=on). */
+  private readonly secrets: boolean;
+  /** Whether the last check for a secret mark failed, so it is logged once. */
+  private secretUnknown = false;
   /** Whether other devices' files are saved here and put on the clipboard. */
   private readonly receive: ReceiveSettings;
   /**
@@ -265,6 +269,7 @@ export class Daemon {
     const off = (value: string | undefined) => /^(0|off|false|no)$/i.test(value ?? "");
     this.images = !off(process.env.CLIPSYNC_IMAGES);
     this.files = !off(process.env.CLIPSYNC_FILES);
+    this.secrets = /^(1|on|true|yes)$/i.test(process.env.CLIPSYNC_SECRETS ?? "");
     this.receive = receiveSettings(config);
   }
 
@@ -301,11 +306,9 @@ export class Daemon {
     // user copied before the agent was running.
     const current = await this.readClipboard();
     if (current) {
-      if (this.options.pushCurrent) {
-        await this.push(current);
-      } else {
-        this.lastHandled = await dedupeHash(currentKeys(this.keys), current);
-      }
+      const hash = await dedupeHash(currentKeys(this.keys), current);
+      if (!this.options.pushCurrent) this.lastHandled = hash;
+      else if (await this.maySend(hash, this.applied, current)) await this.push(current, hash);
     } else {
       const files = await this.readFilesWithoutText();
       const image = files.length ? null : await this.readImage();
@@ -441,6 +444,43 @@ export class Daemon {
   }
 
   /**
+   * Whether new content may leave this machine: not when the app it came
+   * from marked it secret, as password managers do (decisions §55). Asked
+   * once per copy, just before sending it.
+   *
+   * The clipboard can change between the read and the check -- a password
+   * manager clears it after a few seconds, and what is left is not marked --
+   * so text is read again: the check counts only if it still holds. And a
+   * remote clip can land meanwhile (`generation` moves), which makes this
+   * copy stale and the echo guard the remote clip's: leave both alone.
+   */
+  private async maySend(tag: string, generation: number, text?: string): Promise<boolean> {
+    if (this.secrets || !this.clipboard.isSecret) return true;
+    try {
+      const secret = await this.clipboard.isSecret();
+      if (generation !== this.applied) return false;
+      if (secret) {
+        this.lastHandled = tag;
+        log("skipped a copy its app marked as secret");
+        return false;
+      }
+      this.secretUnknown = false;
+    } catch (err) {
+      // Not sent, and not marked as handled: a later poll asks again.
+      if (!this.secretUnknown) {
+        log(
+          "could not tell whether a copy is marked secret, so it waits:",
+          err instanceof Error ? err.message : err,
+        );
+      }
+      this.secretUnknown = true;
+      return false;
+    }
+    if (text !== undefined && (await this.readClipboard()) !== text) return false;
+    return generation === this.applied;
+  }
+
+  /**
    * Read the clipboard and push what is new.
    *
    * Some copies are several writes in quick succession -- clipboard managers
@@ -472,6 +512,7 @@ export class Daemon {
       if (generation !== this.applied) return;
       this.seen(hash, afterChange);
       if (!this.settled(hash, afterChange)) return;
+      if (!(await this.maySend(hash, generation, text))) return;
 
       // New content has settled. Its text may only stand for what was really
       // copied: files in a file manager read as their paths (or, from Finder,
@@ -556,7 +597,7 @@ export class Daemon {
         this.lastHandled = tag;
         return;
       }
-      if (this.settled(tag, afterChange)) await this.pushFiles(files, tag);
+      if (this.settled(tag, afterChange) && (await this.maySend(tag, generation))) await this.pushFiles(files, tag);
       return;
     }
 
@@ -569,7 +610,7 @@ export class Daemon {
     if (generation !== this.applied) return;
     const tag = imageTag(await sha256Hex(image.bytes));
     this.seen(tag, afterChange);
-    if (this.settled(tag, afterChange)) await this.pushImage(image, tag);
+    if (this.settled(tag, afterChange) && (await this.maySend(tag, generation))) await this.pushImage(image, tag);
   }
 
   private async pushImage(image: ClipboardImage, tag: string): Promise<void> {

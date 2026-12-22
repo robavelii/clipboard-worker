@@ -2019,3 +2019,42 @@ Trap: the owner holds the copyright, so private additions to the owner's own
 AGPL code may stay private. Code from other contributors is AGPL to the owner too:
 before accepting outside contributions, ask for a contributor licence
 agreement, or that code can't go into the private build.
+
+## 55. Copies marked secret stay on the machine
+
+Password managers mark what they copy, so that clipboard histories leave it
+alone. The agent took no notice: a password went into history on every
+device, for as long as any other clip. It now skips a marked copy, by
+default, and logs that it did. `CLIPSYNC_SECRETS=on` sends them.
+
+The marks are each platform's own convention:
+
+- **Linux:** the type `x-kde-passwordManagerHint` holding `secret`.
+- **macOS:** the type `org.nspasteboard.ConcealedType`, whatever it holds.
+- **Windows:** the format `ExcludeClipboardContentFromMonitorProcessing`,
+  whatever it holds, or `CanUploadToCloudClipboard` holding zero. The second
+  asks for exactly what this is: keep it off the user's other devices.
+  Browsers may set it for private windows, so those copies stay too.
+
+Choices:
+- **On by default.** Syncing passwords between one's own devices is a fair
+  thing to want, but it should be asked for. The clips are encrypted, yet
+  every device shows them in its history.
+- **Asked once per copy, just before sending,** not on every poll. On macOS
+  each look starts a process.
+- **Not known is not sent.** When the check fails, the copy waits and a
+  later poll asks again. An X11 owner that cannot list its targets cannot
+  offer the mark either, so it counts as unmarked.
+- **Explicit commands are not covered.** `clipsync copy` and `send` say what
+  to send, so nothing is checked.
+
+Traps:
+- The clipboard can change between reading it and checking it. Password
+  managers clear it after a few seconds, and an empty clipboard carries no
+  mark, so the check would clear a password already read. The text is read
+  again after the check and must be the same.
+- A clip from another device can land during the check. Recording the skipped
+  copy as handled would then overwrite that clip's echo guard, and it would
+  be sent back as a new copy. The `applied` counter covers the check too.
+- This is only as good as the marks. An app that sets none looks like any
+  other copy.

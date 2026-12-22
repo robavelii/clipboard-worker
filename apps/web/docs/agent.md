@@ -114,6 +114,16 @@ events. To see which applies on a machine:
 clipsync watch        # prints each clipboard change as it happens
 ```
 
+### Passwords
+
+Password managers mark what they copy as secret, and the agent leaves those
+copies alone: they stay on this computer. It relies on the mark, so a password
+copied from an app that sets none, such as a plain text file, syncs like any
+other text. To send marked copies too, set `CLIPSYNC_SECRETS=on`
+([Configuration](configuration.md#environment)).
+
+### Clips from other devices
+
 Clips from other devices are written to this clipboard as they arrive. The
 agent never sends back a clip it just received, and never writes a clip whose
 signed copy time is more than ten minutes old, so an old clip cannot be
