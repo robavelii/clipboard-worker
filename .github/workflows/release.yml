@@ -39,7 +39,9 @@ jobs:
           - { target: linux-x64, runner: ubuntu-24.04 }
           - { target: linux-arm64, runner: ubuntu-24.04-arm }
           - { target: darwin-arm64, runner: macos-15 }
-          - { target: darwin-x64, runner: macos-15-intel }
+          # Held back: a binary built with Node 24.24.0 does not start on an
+          # Intel Mac (decisions §42). Drop `node` once a later 24 works.
+          - { target: darwin-x64, runner: macos-15-intel, node: 24.23.0 }
           - { target: windows-x64, runner: windows-2025 }
     runs-on: ${{ matrix.runner }}
     defaults:
@@ -54,7 +56,7 @@ jobs:
       # binary's, so moving it is a decision, not a routine bump.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 24
+          node-version: ${{ matrix.node || 24 }}
           cache: npm
       - run: npm ci
       # Self-update, for real (decisions §34): a v0.0.1 build replaces itself,

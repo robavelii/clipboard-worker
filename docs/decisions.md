@@ -1518,6 +1518,12 @@ Trap: don't raise `MIN_AGENT_VERSION` (§34) past the last Node 22 release
 while such Macs matter. Those agents can't update past it, so the Worker
 would refuse their writes for good.
 
+Trap: a new Node 24 release can break one platform. A binary built with
+24.24.0 aborts at startup on Intel Macs ("unsupported thread-local, larger
+than 4GB"), where 24.23.0 works. That build is held at 24.23.0. It misses
+24.24.0's security fixes, so the others are not held with it, and the hold
+should go as soon as a later 24 passes.
+
 
 ## 43. Every request names its account
 
