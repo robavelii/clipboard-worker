@@ -858,7 +858,10 @@ requests still cancel; `main` runs queue.
 **Secrets, scoped narrowly.** The token comes from the Edit Cloudflare
 Workers template plus D1 Edit, limited to the one account and the one zone.
 Deploying a Worker with R2 and D1 bindings needs no permission on the
-bucket or database themselves; only migrations need D1. A missing secret
+bucket or database themselves; only migrations need D1. Only the steps that
+call Cloudflare are given it, so no dependency's install script and no build
+plugin sees it, and every action is pinned to a commit, since a tag can be
+moved to other code (Dependabot moves the pins). A missing secret
 fails the deploy job loudly rather than skipping it, so a green run on
 `main` always means the change is live.
 
