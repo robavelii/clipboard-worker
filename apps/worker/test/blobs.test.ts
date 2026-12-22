@@ -50,6 +50,23 @@ async function runCron(): Promise<void> {
   await waitOnExecutionContext(ctx);
 }
 
+/**
+ * More files than one query may name: D1 binds at most 100 values. Stored
+ * directly, since uploading them would take the test past its R2 budgets.
+ */
+const MANY = 250;
+async function manyFiles(userId: string, attachedAt: number | null): Promise<void> {
+  const ids = Array.from({ length: MANY }, () => `blob_${crypto.randomUUID()}`);
+  await env.DB.batch(
+    ids.map((id) =>
+      env.DB.prepare(
+        "INSERT INTO blobs (id, user_id, chunks, size, created_at, attached_at) VALUES (?, ?, 1, 1, 1, ?)",
+      ).bind(id, userId, attachedAt),
+    ),
+  );
+  await Promise.all(ids.map((id) => env.BLOBS.put(`blobs/${id}/0`, "x")));
+}
+
 describe("blob upload", () => {
   it("stores chunks, lets a clip adopt them, and serves them back", async () => {
     const owner = await bootstrap("owner");
@@ -193,6 +210,27 @@ describe("expiry and dedupe for files", () => {
     expect(await objects()).toEqual([]);
     const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM blobs").first<{ n: number }>();
     expect(left?.n).toBe(0);
+  });
+
+  it("deletes more abandoned uploads at once than a query can name", async () => {
+    const owner = await bootstrap("owner");
+    await manyFiles(owner.userId, null);
+    await runCron();
+    expect(await objects()).toEqual([]);
+    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM blobs").first<{ n: number }>();
+    expect(left?.n).toBe(0);
+  });
+
+  it("deletes a file whose clip is gone, and keeps one whose clip is not", async () => {
+    const owner = await bootstrap("owner");
+    const kept = await blobUpload(owner.token, [100]);
+    await fileClip(owner.token, owner.deviceId, kept);
+    const leftover = await blobUpload(owner.token, [100]);
+    const { id } = (await (await fileClip(owner.token, owner.deviceId, leftover)).json()) as { id: string };
+    // The clip's row went, and the Worker stopped before the file did.
+    await env.DB.prepare("DELETE FROM clips WHERE id = ?").bind(id).run();
+    await runCron();
+    expect(await objects()).toEqual([`blobs/${kept}/0`]);
   });
 
   it("moves a re-copied file to the new blob and drops the old one", async () => {
