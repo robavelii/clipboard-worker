@@ -728,7 +728,7 @@ export class Daemon {
   /**
    * Open a clip, picking up a re-key first if it was written under a key
    * this device does not hold yet (the vault.rotated event may still be on
-   * its way, or was missed). null for a clip too old to be a new copy.
+   * its way, or was missed). null for a clip that is not a new copy.
    */
   private async openFresh(clip: Clip, from: string): Promise<OpenedClip | null> {
     let opened: OpenedClip;
@@ -743,8 +743,13 @@ export class Daemon {
     }
     // The copy time is authenticated (v2), so an old clip cannot be passed
     // off as a new copy: the server could otherwise replay last week's clip
-    // onto every clipboard. v1 clips carry no time to check.
-    if (opened.copiedAt !== null && Date.now() - opened.copiedAt > REPLAY_WINDOW_MS) {
+    // onto every clipboard. v1 clips carry no time to check, and nothing
+    // writes them any more, so one arriving now is not a new copy either.
+    if (opened.copiedAt === null) {
+      log(`ignored a clip from ${from} with no copy time -- it stays in history`);
+      return null;
+    }
+    if (Date.now() - opened.copiedAt > REPLAY_WINDOW_MS) {
       const minutes = Math.round((Date.now() - opened.copiedAt) / 60_000);
       log(`ignored a clip from ${from} copied ${minutes} min ago -- too old to be a new copy`);
       return null;

@@ -41,9 +41,10 @@ ciphertext into another clip's place. Devices refuse a clip whose header, row
 or dedupe tag disagree.
 
 The agent also refuses to apply a clip whose authenticated copy time is more
-than ten minutes old, so the server cannot replay such a clip onto your
-clipboard as a new copy. Clips stored before authenticated envelopes have no
-copy time to check.
+than ten minutes old, so the server cannot replay an old clip onto your
+clipboard as a new copy. A clip stored before authenticated envelopes has no
+copy time to check, so it stays in history and is never applied. The server no
+longer takes new ones.
 
 ## Images and files
 

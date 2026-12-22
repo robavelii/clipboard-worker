@@ -50,19 +50,16 @@ function parseCursor(raw: string | undefined): { createdAt: number; id: string }
 }
 
 /**
- * A clip envelope this device may store: legacy v1, or a v2 whose readable
- * header names this device and a text clip. The header is authenticated
+ * A clip envelope this device may store: a v2 whose readable header names
+ * this device and the clip's type. v1, which says neither, is only read back
+ * from rows stored before v2 (decisions §24). The header is authenticated
  * only to clients, but checking it here keeps an honest server's rows and
  * envelopes in agreement -- which is what clients hold them to.
  */
 function assertEnvelope(envelope: string, deviceId: string, type: ClipType): void {
-  // Legacy v1 has no header to check, and only ever held text.
-  if (envelope.startsWith("v1.") && type === "text") return;
   const header = peekClipHeader(envelope);
   if (!header) {
-    throw new HTTPException(400, {
-      message: type === "text" ? "envelope must be v1 or v2" : "image and file clips need a v2 envelope",
-    });
+    throw new HTTPException(400, { message: "a clip needs a v2 envelope" });
   }
   if (header.device !== deviceId || header.type !== type) {
     throw new HTTPException(400, {
