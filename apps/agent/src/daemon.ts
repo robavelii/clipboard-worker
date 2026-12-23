@@ -182,6 +182,16 @@ export function log(...args: unknown[]): void {
   console.log(`[${new Date().toISOString()}]`, ...args);
 }
 
+/** Once `work` is done, however it went, or `ms` have passed. */
+async function settledWithin(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    work.catch(() => undefined),
+    new Promise((done) => (timer = setTimeout(done, ms))),
+  ]);
+  clearTimeout(timer);
+}
+
 export class Daemon {
   private readonly api: ApiClient;
   /** Every vault key this device holds; clips are written under the current one. */
@@ -206,6 +216,20 @@ export class Daemon {
    * and onto every other device's clipboard.
    */
   private applied = 0;
+
+  /**
+   * Copies in the order they were made known here: each clip from another
+   * device takes a turn as it arrives, each copy made here as it is handled.
+   * A download can finish long after newer copies, so what a clip is written
+   * over is decided by turn, not by who is ready first.
+   */
+  private turns = 0;
+  /** The turn of the copy the clipboard holds. */
+  private shown = 0;
+  /** The last clip queued for the clipboard: settled once it is written. */
+  private landing: Promise<unknown> = Promise.resolve();
+  /** How long a clip waits for the one before it: a write can hang for good. */
+  private landingWaitMs = 30_000;
 
   /**
    * When the local clipboard last changed to something new, by this clock.
@@ -455,6 +479,7 @@ export class Daemon {
       if (generation !== this.applied) return false;
       if (secret) {
         this.lastHandled = tag;
+        this.shown = ++this.turns;
         log("skipped a copy its app marked as secret");
         return false;
       }
@@ -609,6 +634,7 @@ export class Daemon {
 
   private async pushImage(image: ClipboardImage, tag: string): Promise<void> {
     this.lastHandled = tag;
+    this.shown = ++this.turns;
     if (image.bytes.length > MAX_FILE_BYTES) {
       log(`skipped a ${kb(image.bytes.length)} image -- over the ${kb(MAX_FILE_BYTES)} file limit`);
       return;
@@ -632,6 +658,7 @@ export class Daemon {
    */
   private async pushFiles(paths: string[], tag: string): Promise<void> {
     this.lastHandled = tag;
+    this.shown = ++this.turns;
     const picked = paths.slice(0, MAX_COPIED_FILES);
     if (paths.length > picked.length) {
       log(`copied ${paths.length} files -- sending the first ${picked.length}`);
@@ -692,6 +719,7 @@ export class Daemon {
     // Claim it before the await: a slow upload must not let the poller fire
     // again and push the same content twice.
     this.lastHandled = hash;
+    this.shown = ++this.turns;
 
     try {
       const sealed = await sealText(keys, this.config.userId, this.config.deviceId, text);
@@ -751,13 +779,44 @@ export class Daemon {
     return opened;
   }
 
-  private async apply(clip: Clip, from: string): Promise<void> {
+  /**
+   * Put a clip on the clipboard, unless it already holds a newer copy: false
+   * then, with nothing touched. One at a time, so two writes can't cross.
+   */
+  private land(turn: number, tag: string, write: () => Promise<void>): Promise<boolean> {
+    const before = this.landing;
+    const landed = (async () => {
+      await settledWithin(before, this.landingWaitMs);
+      if (turn < this.shown) return false;
+      this.shown = turn;
+      // Set the guards before writing: the write itself triggers a clipboard
+      // change that the poller will see, and a poll already in flight holds
+      // the content this write replaces.
+      this.lastHandled = tag;
+      this.applied++;
+      // Whatever was waiting to settle has just been overwritten.
+      this.candidate = null;
+      this.writing = true;
+      try {
+        await write();
+      } finally {
+        this.writing = false;
+        this.readAgainIfAsked();
+      }
+      return true;
+    })();
+    this.landing = landed;
+    return landed;
+  }
+
+  /** `turn`: the clip's place among the copies made known here (see `turns`). */
+  private async apply(clip: Clip, from: string, turn = ++this.turns): Promise<void> {
     if (clip.type === "image" && this.images && this.clipboard.writeImage) {
-      await this.applyImage(clip, from);
+      await this.applyImage(clip, from, turn);
       return;
     }
     if (clip.type === "file" && this.receive.on && this.clipboard.writeFilePath) {
-      await this.applyFile(clip, from);
+      await this.applyFile(clip, from, turn);
       return;
     }
     // Files, and images where they do not sync, stay in history (`clipsync
@@ -771,27 +830,15 @@ export class Daemon {
       const opened = await this.openFresh(clip, from);
       if (!opened) return;
       const { text } = opened;
-      // Set the guards before writing: the write itself triggers a clipboard
-      // change that the poller will see, and a poll already in flight holds
-      // the content this write replaces.
-      this.lastHandled = await dedupeHash(currentKeys(this.keys), text);
-      this.applied++;
-      // Whatever was waiting to settle has just been overwritten.
-      this.candidate = null;
-      this.writing = true;
-      try {
-        await this.clipboard.write(text);
-      } finally {
-        this.writing = false;
-        this.readAgainIfAsked();
-      }
+      const tag = await dedupeHash(currentKeys(this.keys), text);
+      if (!(await this.land(turn, tag, () => this.clipboard.write(text)))) return;
       log(`applied ${text.length} chars from ${from}`);
     } catch (err) {
       log("apply failed:", err instanceof Error ? err.message : err);
     }
   }
 
-  private async applyImage(clip: Clip, from: string): Promise<void> {
+  private async applyImage(clip: Clip, from: string, turn: number): Promise<void> {
     try {
       const opened = await this.openFresh(clip, from);
       const meta = opened?.file;
@@ -801,25 +848,25 @@ export class Daemon {
         return;
       }
       // Already here: this device copied it, or has applied it before.
-      if (imageTag(meta.sha256) === this.lastHandled) return;
+      if (imageTag(meta.sha256) === this.lastHandled) {
+        this.shown = Math.max(this.shown, turn);
+        return;
+      }
 
       const { bytes } = await downloadFile(this.api, this.keys, clip, this.config.userId);
-      this.lastHandled = imageTag(meta.sha256);
-      this.applied++;
-      this.candidate = null;
-      // Held until the read-back below: the write's own change event must not
-      // be read before the guard knows what the clipboard hands back.
-      this.writing = true;
-      try {
+      // Held until the read-back is done: the write's own change event must
+      // not be read before the guard knows what the clipboard hands back.
+      const landed = await this.land(turn, imageTag(meta.sha256), async () => {
         await this.clipboard.writeImage!({ bytes, mime: meta.mime });
         // What the clipboard hands back may not be these bytes -- Windows
         // re-encodes every image as PNG -- and the poller must recognise
         // that as this image.
         const back = await this.readImage();
         if (back) this.lastHandled = imageTag(await sha256Hex(back.bytes));
-      } finally {
-        this.writing = false;
-        this.readAgainIfAsked();
+      });
+      if (!landed) {
+        log(`image from ${from} (${kb(meta.size)}) is in history -- something newer was copied while it downloaded`);
+        return;
       }
       log(`applied an image (${kb(bytes.length)}) from ${from}`);
     } catch (err) {
@@ -832,7 +879,7 @@ export class Daemon {
    * clipboard as a file, so a paste in the file manager pastes it
    * (decisions §37).
    */
-  private async applyFile(clip: Clip, from: string): Promise<void> {
+  private async applyFile(clip: Clip, from: string, turn: number): Promise<void> {
     try {
       const opened = await this.openFresh(clip, from);
       const meta = opened?.file;
@@ -840,16 +887,13 @@ export class Daemon {
       const { bytes } = await downloadFile(this.api, this.keys, clip, this.config.userId);
       const path = await saveReceived(this.receive.dir, meta.name, bytes);
       const tag = await filesTag([path]);
-      this.lastHandled = tag;
-      this.receivedTag = tag;
-      this.applied++;
-      this.candidate = null;
-      this.writing = true;
-      try {
-        await this.clipboard.writeFilePath!(path);
-      } finally {
-        this.writing = false;
-        this.readAgainIfAsked();
+      const landed = await this.land(turn, tag, () => {
+        this.receivedTag = tag;
+        return this.clipboard.writeFilePath!(path);
+      });
+      if (!landed) {
+        log(`saved ${basename(path)} (${kb(bytes.length)}) from ${from} -- something newer is on the clipboard`);
+        return;
       }
       log(`saved ${basename(path)} (${kb(bytes.length)}) from ${from} -- on the clipboard to paste`);
     } catch (err) {
@@ -868,6 +912,8 @@ export class Daemon {
    * the user copied while the agent was down.
    */
   private async catchUp(): Promise<void> {
+    // Taken before asking: a clip that arrives meanwhile is at least as new.
+    const turn = ++this.turns;
     try {
       const {
         clips: [newest],
@@ -879,7 +925,7 @@ export class Daemon {
         return;
       }
       // (An image already on the clipboard is recognised by applyImage.)
-      await this.apply(newest, `${newest.deviceId} (missed while offline)`);
+      await this.apply(newest, `${newest.deviceId} (missed while offline)`, turn);
     } catch (err) {
       if (this.isRevocation(err)) return;
       log("catch-up failed:", err instanceof Error ? err.message : err);
