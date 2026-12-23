@@ -57,6 +57,15 @@ tar -xzf clipsync-linux-x64.tar.gz
 ./clipsync install
 ```
 
+Releases after v0.9.0 also carry a signed record of which commit and workflow
+built each file. The checksums only catch a damaged download; this catches a file
+that was swapped after it was built. With the
+[GitHub CLI](https://cli.github.com) (2.49 or later):
+
+```bash
+gh attestation verify clipsync-linux-x64.tar.gz --repo robavelii/clipboard-worker
+```
+
 The macOS builds are signed ad hoc, not notarised. A copy downloaded with a
 browser needs `xattr -d com.apple.quarantine clipsync` before macOS runs it; one
 fetched with `curl` does not. The Windows build is unsigned, so SmartScreen may
