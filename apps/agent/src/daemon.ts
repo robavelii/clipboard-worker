@@ -31,8 +31,6 @@ import { basename } from "node:path";
 import {
   MAX_ENVELOPE_BYTES,
   MAX_FILE_BYTES,
-  PING_FRAME,
-  REVOKED_CLOSE_CODE,
   R2_BUDGET_ERROR,
   AGENT_OUTDATED_ERROR,
   STALE_EPOCH_ERROR,
@@ -47,6 +45,7 @@ import {
 } from "@clipsync/crypto";
 import { downloadFile, uploadFile } from "@clipsync/client/files";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
+import { stayConnected } from "@clipsync/client/live";
 import { NoSealedKeyError } from "@clipsync/client/rekey";
 import {
   currentKeys,
@@ -91,9 +90,6 @@ const SAFETY_POLL_MS = 5_000;
  * as announced (its read may simply be waiting out the quiet time).
  */
 const MISS_GRACE_MS = 2_000;
-const PING_INTERVAL_MS = 30_000;
-const RECONNECT_MIN_MS = 1_000;
-const RECONNECT_MAX_MS = 30_000;
 /**
  * How old a clip missed while disconnected may be and still land on the
  * clipboard after a reconnect. Long enough for a laptop lid closed over a
@@ -256,10 +252,8 @@ export class Daemon {
   /** When "this release is too old" was last logged. */
   private outdatedSaidAt = 0;
 
-  private socket: WebSocket | null = null;
+  private live: { stop(): void } | null = null;
   private pollTimer: NodeJS.Timeout | null = null;
-  private pingTimer: NodeJS.Timeout | null = null;
-  private reconnectDelay = RECONNECT_MIN_MS;
   private stopped = false;
 
   constructor(
@@ -402,9 +396,8 @@ export class Daemon {
     if (this.quietTimer) clearTimeout(this.quietTimer);
     this.watch?.stop();
     this.watch = null;
-    if (this.pingTimer) clearInterval(this.pingTimer);
-    this.socket?.close(1000, "shutdown");
-    this.socket = null;
+    this.live?.stop();
+    this.live = null;
     this.clipboard?.close?.();
   }
 
@@ -893,19 +886,8 @@ export class Daemon {
     }
   }
 
-  private handleMessage(raw: string): void {
-    let msg: ServerMessage;
-    try {
-      msg = JSON.parse(raw) as ServerMessage;
-    } catch {
-      return;
-    }
-
+  private handleMessage(msg: ServerMessage): void {
     switch (msg.type) {
-      case "revoked":
-        this.revoked();
-        break;
-
       case "ready":
         if (this.connectedBefore) void this.catchUp();
         this.connectedBefore = true;
@@ -954,44 +936,14 @@ export class Daemon {
   /* ----------------------------- transport ------------------------------ */
 
   private connect(): void {
-    if (this.stopped) return;
-
-    void (async () => {
-      try {
-        const url = await this.api.syncUrl();
-        const ws = new WebSocket(url);
-        this.socket = ws;
-
-        ws.addEventListener("open", () => {
-          this.reconnectDelay = RECONNECT_MIN_MS;
-          if (this.pingTimer) clearInterval(this.pingTimer);
-          this.pingTimer = setInterval(() => {
-            if (ws.readyState === WebSocket.OPEN) ws.send(PING_FRAME);
-          }, PING_INTERVAL_MS);
-        });
-
-        ws.addEventListener("message", (event) => {
-          if (typeof event.data === "string") this.handleMessage(event.data);
-        });
-
-        ws.addEventListener("close", (event) => {
-          if (this.pingTimer) clearInterval(this.pingTimer);
-          if (event.code === REVOKED_CLOSE_CODE) {
-            this.revoked();
-            return;
-          }
-          this.scheduleReconnect();
-        });
-
-        ws.addEventListener("error", () => {
-          // 'close' always follows; reconnect is handled there.
-        });
-      } catch (err) {
-        if (this.isRevocation(err)) return;
-        log("sync connect failed:", err instanceof Error ? err.message : err);
-        this.scheduleReconnect();
-      }
-    })();
+    this.live = stayConnected(this.api, {
+      onMessage: (msg) => this.handleMessage(msg),
+      onStatus: (status) => {
+        if (status === "revoked") this.revoked();
+        else if (this.options.verbose && status === "offline") log("connection lost -- reconnecting");
+      },
+      onError: (err) => log("sync connect failed:", err instanceof Error ? err.message : err),
+    });
   }
 
   /**
@@ -1076,13 +1028,5 @@ export class Daemon {
     log(`${message} -- stopping.`);
     this.stop();
     this.options.onStranded?.();
-  }
-
-  private scheduleReconnect(): void {
-    if (this.stopped) return;
-    const delay = this.reconnectDelay;
-    this.reconnectDelay = Math.min(delay * 2, RECONNECT_MAX_MS);
-    if (this.options.verbose) log(`reconnecting in ${delay}ms`);
-    setTimeout(() => this.connect(), delay).unref();
   }
 }
