@@ -41,10 +41,10 @@ async function device() {
   };
   d.api.createClip = async () => ({ deduped: false });
   const arrive = (sealed: object, type: string) =>
-    d.handleMessage(JSON.stringify({
+    d.handleMessage({
       type: "clip.created", origin: "phone",
       clip: { id: "c", type, deviceId: "phone", keyEpoch: 0, createdAt: Date.now(), ...sealed },
-    }));
+    });
   return {
     d, board, dir,
     text: async (text: string) => arrive(await sealText(d.keys, "usr_1", "phone", text), "text"),

@@ -376,13 +376,13 @@ export class ApiClient {
     });
   }
 
-  syncTicket(): Promise<TicketResponse> {
-    return this.request("/api/sync/ticket", { method: "POST" });
+  syncTicket(signal?: AbortSignal): Promise<TicketResponse> {
+    return this.request("/api/sync/ticket", { method: "POST", signal });
   }
 
   /** ws:// or wss:// URL carrying a single-use ticket. */
-  async syncUrl(): Promise<string> {
-    const { ticket } = await this.syncTicket();
+  async syncUrl(signal?: AbortSignal): Promise<string> {
+    const { ticket } = await this.syncTicket(signal);
     const url = new URL(
       "/api/sync/ws",
       // Browsers have a location; Node and Workers don't, and need a baseUrl.

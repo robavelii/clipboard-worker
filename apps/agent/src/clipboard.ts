@@ -164,6 +164,10 @@ function run(
       });
     });
 
+    // A tool that quits before reading its input closes the pipe under the
+    // write. How it exited says what went wrong; unhandled, this would end
+    // the agent.
+    child.stdin.on("error", () => {});
     if (stdin !== undefined) {
       child.stdin.end(stdin);
     } else {
@@ -886,6 +890,8 @@ export function powershellBackend(
     };
     proc.on("error", (err) => gone(`could not start: ${err.message}`));
     proc.on("exit", (code) => gone(`exited (${code})`));
+    // Writing to a helper that has just gone: `exit` is what reports it.
+    proc.stdin.on("error", () => {});
     // The helper must not keep a one-shot command such as `clipsync copy`
     // alive; a pending request's timer does that while it matters.
     proc.unref();

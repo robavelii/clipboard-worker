@@ -54,6 +54,15 @@ describe("macOS backend", () => {
     expect(await readFile(join(dir, "locale"), "utf8")).toBe("");
   });
 
+  // An unhandled error on the tool's stdin would end the agent, not the copy.
+  it("reports a tool that quits before reading the text, and carries on", async () => {
+    const quits = await mkdtemp(join(tmpdir(), "clipsync-quits-"));
+    await writeFile(join(quits, "pbcopy"), "#!/bin/sh\necho no display >&2\nexit 1\n");
+    await chmod(join(quits, "pbcopy"), 0o755);
+    process.env.PATH = `${quits}:${saved.PATH}`;
+    await expect(macos.write("x".repeat(4_000_000))).rejects.toThrow(/no display/);
+  });
+
   // The script itself runs in native-clipboard.test.ts, on a Mac.
   it("takes only a plain answer on whether a copy is secret", async () => {
     const answer = async (script: string) => {
