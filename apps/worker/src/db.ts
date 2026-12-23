@@ -83,14 +83,6 @@ export async function getUserById(db: D1Database, id: string): Promise<UserRow |
   return db.prepare("SELECT * FROM users WHERE id = ?").bind(id).first<UserRow>();
 }
 
-/** The account `deviceId` belongs to. */
-export async function getUserOfDevice(db: D1Database, deviceId: string): Promise<UserRow | null> {
-  return db
-    .prepare("SELECT u.* FROM users u JOIN devices d ON d.user_id = u.id WHERE d.id = ?")
-    .bind(deviceId)
-    .first<UserRow>();
-}
-
 /**
  * The admin's account: the one `bootstrap` creates, and enrols the admin
  * secret's devices into. Marked, not the oldest, so that once it is deleted

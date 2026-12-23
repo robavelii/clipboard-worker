@@ -80,9 +80,9 @@ describe("deleting an account", () => {
     const ada = await account(`bo-${crypto.randomUUID()}@example.org`);
     await textClip(ada);
     const blob = await imageClip(ada);
-    // An approved link request still holding a sealed key for one of its devices.
+    // An approved link request still holding a key one of its devices sealed.
     await env.DB.prepare(
-      `INSERT INTO link_requests (id, public_key, device_name, platform, pickup_hash, created_at, expires_at, approved_at, device_id, wrapped_secret)
+      `INSERT INTO link_requests (id, public_key, device_name, platform, pickup_hash, created_at, expires_at, approved_at, approved_by, wrapped_secret)
        VALUES ('lnk_test', 'pk', 'phone', 'android', 'h', 0, ?, 1, ?, 'sealed')`,
     )
       .bind(Date.now() + 60_000, ada.deviceId)

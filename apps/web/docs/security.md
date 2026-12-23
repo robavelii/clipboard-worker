@@ -79,9 +79,9 @@ send to a server.
 
 ## Tokens
 
-Device tokens are 256-bit random strings, stored as SHA-256 digests. The one
-exception is a device approved by link: the server holds its token until the
-device collects it or the request expires.
+Device tokens are 256-bit random strings, stored only as SHA-256 digests. A
+device approved by link gets its token when it collects the approval, and an
+approval stops counting if the device that gave it is revoked first.
 Pairing codes, invite proofs, link pickups and socket tickets are stored the
 same way, and each single-use claim is one conditional write, so two claimants
 can't both win. The WebSocket authenticates with a separate single-use ticket

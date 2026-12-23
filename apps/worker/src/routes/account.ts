@@ -39,8 +39,9 @@ const RESEND_AFTER_MS = 60 * 1000;
  * while their ids can still be read; then the rows, in one batch: the user
  * row cascades to devices (and their sealed keys), clips, blobs, codes,
  * tickets, invites and usage. Approved link requests have no foreign key to
- * the account and can hold a sealed vault key, so they go by device. Last,
- * the sockets close: with the tokens already gone, nothing can reconnect.
+ * the account and can hold a sealed vault key, so they go by the device that
+ * approved. Last, the sockets close: with the tokens already gone, nothing can
+ * reconnect.
  */
 export async function deleteAccount(env: Env, userId: string): Promise<void> {
   const [devices, blobs] = await env.DB.batch([
@@ -51,7 +52,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
   await deleteBlobs(env, ((blobs?.results ?? []) as { id: string }[]).map((b) => b.id));
 
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM link_requests WHERE device_id IN (SELECT id FROM devices WHERE user_id = ?)").bind(userId),
+    env.DB.prepare("DELETE FROM link_requests WHERE approved_by IN (SELECT id FROM devices WHERE user_id = ?)").bind(userId),
     env.DB.prepare("DELETE FROM email_codes WHERE email = (SELECT email FROM users WHERE id = ?)").bind(userId),
     env.DB.prepare("DELETE FROM users WHERE id = ?").bind(userId),
   ]);

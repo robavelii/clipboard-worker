@@ -144,7 +144,7 @@ passphrase-derived KEK — it would let you change the passphrase without
 re-encrypting history. That is worth doing when passphrase rotation becomes a
 requirement; it is not worth the migration today.
 
-**Where the secret briefly rests.** Between approval and pickup the server holds
+**Where the secret briefly rests.** (The token no longer does: §61.) Between approval and pickup the server holds
 the new device's bearer token in the clear, for at most ten minutes, in a row
 that cannot be read without the pickup token and that the claiming read deletes.
 The sealed passphrase is never readable by the server at any point.
@@ -2194,3 +2194,27 @@ Traps:
   to open.
 - The recovery key's copy stays `d1.`. It is opened from the recovery key
   alone, by someone who has no earlier vault key.
+
+## 61. A linked device is made when it collects, not when it is approved
+
+Approving a link used to make the device at once and keep its token in
+`link_requests` until the device came for it (§10). For up to ten minutes the
+database held something that worked as a login. Approval now stores only the
+sealed key and which device gave it. The device and its token are made in the
+request that collects them, and only the token's digest is stored.
+
+**An approval stands only while the device that gave it does.** Until it is
+collected, no list shows the new device, so revoking the approver couldn't
+have dealt with it. The claim checks that the approver isn't revoked.
+
+**A re-key voids it too.** The sealed key is of the epoch it was approved in,
+and the list agreed to before a re-key (§58) couldn't include a device that
+didn't exist yet. The approval remembers its epoch, and the claim compares.
+
+**The plan's device limit is checked twice.** At approval, in the statement
+that takes the request, so the approver is told and can approve the same link
+once there is room. Again when the device is made, because the last place can
+go in between; then the new device is told, and starts another link.
+
+Trap: the migration drops the old columns. An approval waiting at that moment
+is dropped with the device it made, and has to be linked again.

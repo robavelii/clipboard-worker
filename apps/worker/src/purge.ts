@@ -12,34 +12,14 @@ const ORPHAN_BLOB_MS = 60 * 60 * 1000;
  */
 export const EXPIRY_ORIGIN = "server:expiry";
 
-/**
- * Drop expired link requests, revoking any device an approval enrolled that
- * was never collected.
- *
- * Approval enrols the joining device straight away and parks its token until
- * the joiner claims it. A joiner that gave up leaves a device nobody holds the
- * token for -- listed, "offline" forever, and still sent the new key by every
- * re-key. Revoked in the same batch as the delete, so no device outlives the
- * only row that knew its token.
- */
-export function expireLinkRequests(db: D1Database, now: number): D1PreparedStatement[] {
-  return [
-    db
-      .prepare(
-        `UPDATE devices SET revoked_at = ?
-          WHERE revoked_at IS NULL AND id IN (
-            SELECT device_id FROM link_requests
-             WHERE expires_at < ? AND device_id IS NOT NULL)`,
-      )
-      .bind(now, now),
-    db.prepare("DELETE FROM link_requests WHERE expires_at < ?").bind(now),
-  ];
+/** Drop expired link requests. An approval nobody collected made no device. */
+export function expireLinkRequests(db: D1Database, now: number): D1PreparedStatement {
+  return db.prepare("DELETE FROM link_requests WHERE expires_at < ?").bind(now);
 }
 
 export interface PurgeResult {
   clips: number;
   blobs: number;
-  orphanedDevices: number;
   linkRequests: number;
   invites: number;
 }
@@ -50,13 +30,13 @@ export interface PurgeResult {
  * list drops the row instead of showing it until the next reload.
  */
 export async function purgeExpired(env: Env, now: number): Promise<PurgeResult> {
-  const [clips, orphaned, links, invites] = await env.DB.batch([
+  const [clips, links, invites] = await env.DB.batch([
     env.DB.prepare(
       `DELETE FROM clips
         WHERE pinned = 0 AND expires_at IS NOT NULL AND expires_at < ?
         RETURNING id, user_id`,
     ).bind(now),
-    ...expireLinkRequests(env.DB, now),
+    expireLinkRequests(env.DB, now),
     env.DB.prepare("DELETE FROM invites WHERE expires_at < ?").bind(now),
   ]);
 
@@ -102,7 +82,6 @@ export async function purgeExpired(env: Env, now: number): Promise<PurgeResult> 
   return {
     clips: deleted.length,
     blobs: blobIds.length,
-    orphanedDevices: orphaned?.meta.changes ?? 0,
     linkRequests: links?.meta.changes ?? 0,
     invites: invites?.meta.changes ?? 0,
   };
