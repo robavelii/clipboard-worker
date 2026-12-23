@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -42,5 +43,57 @@ describe("installer scripts", () => {
       expect(text, name).toContain("__CLIPSYNC_URL__");
       expect(text, name).toContain("__CLIPSYNC_REPO__");
     }
+  });
+});
+
+// `clipsync update` tells a checkout to run this after `git pull`. Every tool
+// it calls is a stand-in that notes the call, so nothing real is installed.
+describe.skipIf(process.platform === "win32")("install-agent.sh", () => {
+  function install(npm: string) {
+    const dir = mkdtempSync(join(tmpdir(), "clipsync-installer-"));
+    try {
+      const calls = join(dir, "calls");
+      const bin = join(dir, "bin");
+      for (const d of ["bin", "scripts", "home"]) mkdirSync(join(dir, d));
+      copyFileSync(join(scripts, "install-agent.sh"), join(dir, "scripts", "install-agent.sh"));
+      const tool = (name: string, body: string) => {
+        writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >>"${calls}"\n${body}\n`);
+        chmodSync(join(bin, name), 0o755);
+      };
+      tool("npm", npm);
+      tool("node", "");
+      tool("cargo", "");
+      writeFileSync(join(bin, "uname"), "#!/bin/sh\necho Linux\n");
+      chmodSync(join(bin, "uname"), 0o755);
+      writeFileSync(calls, "");
+      const run = spawnSync("bash", [join(dir, "scripts", "install-agent.sh")], {
+        encoding: "utf8",
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: join(dir, "home") },
+      });
+      return { status: run.status, out: run.stdout + run.stderr, calls: readFileSync(calls, "utf8").trim().split("\n") };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const at = (calls: string[], what: RegExp) => calls.findIndex((c) => what.test(c));
+
+  it("installs the dependencies a pull may have added before it builds", () => {
+    const { status, calls } = install("");
+    expect(status).toBe(0);
+    expect(at(calls, /^npm (ci|install)\b/)).toBeGreaterThanOrEqual(0);
+    expect(at(calls, /^npm (ci|install)\b/)).toBeLessThan(at(calls, /@clipsync\/agent/));
+  });
+
+  it("still installs the agent when the tray can't be built", () => {
+    const { status, calls, out } = install('case "$*" in *desktop*) exit 1;; esac');
+    expect(status).toBe(0);
+    expect(at(calls, /^node .*clipsync\.mjs install$/)).toBeGreaterThan(at(calls, /@clipsync\/desktop/));
+    expect(out).toContain("could not build the tray app");
+  });
+
+  it("stops, and installs nothing, when the agent can't be built", () => {
+    const { status, calls } = install('case "$*" in *agent*) exit 1;; esac');
+    expect(status).not.toBe(0);
+    expect(at(calls, /^node /)).toBe(-1);
   });
 });
