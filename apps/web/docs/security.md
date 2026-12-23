@@ -65,10 +65,14 @@ once.
 
 **By link.** ECDH over P-256 between the joining device's throwaway key and the
 approving device, with both public keys bound into the key derivation, so a
-swapped transcript derives a different key and fails closed. The server sees
-two public keys and a ciphertext. The six-digit fingerprint on both screens is
-there to catch a server that swaps in a public key of its own, so compare it
-before you approve. Link requests expire in ten minutes; collecting the result works once.
+swapped transcript derives a different key and fails closed. The link also
+carries a 128-bit secret that goes into the same derivation. The joining
+device opens only an approval made with it, so it knows the vault key came
+from a device that read its link. The server sees two public keys and a
+ciphertext. The twelve-digit fingerprint on both screens is there to catch a
+public key swapped on the way, so compare it before you approve. A link that
+someone else sends you is their device asking for your clipboard: don't
+approve it. Link requests expire in ten minutes; collecting the result works once.
 
 Both secrets travel in the URL's fragment (after `#`), which browsers never
 send to a server.

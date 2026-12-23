@@ -84,7 +84,7 @@ Every way of joining ends with a device holding a bearer token (stored on the
 server as a digest) and the vault key. The two QR flows move the vault key
 without the passphrase: an **invite** seals it under a secret that exists only
 in the QR, and a **link** seals it to a throwaway key the joining device shows,
-checked by a six-digit fingerprint. Both secrets travel in the URL's fragment,
+together with a secret in its link, checked by a twelve-digit fingerprint. Both secrets travel in the URL's fragment,
 which a browser never sends to a server.
 
 ## The web app's origin

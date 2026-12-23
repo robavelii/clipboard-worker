@@ -189,8 +189,7 @@ export function App() {
     return (
       <Centered>
         <LinkApproval
-          linkId={link.linkId}
-          publicKey={link.publicKey}
+          link={link}
           token={creds.token}
           vaultKey={currentKey(ring)}
           onClose={closeLink}

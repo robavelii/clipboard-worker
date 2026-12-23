@@ -56,10 +56,16 @@ With the recovery key: `clipsync recover --url …`, or **Forgot the
 passphrase?** in the web app. Without it, the server's operator can reset it
 from one of your devices. See [Passphrase and recovery](passphrase-and-recovery.md#forgot-the-passphrase).
 
-## The six-digit codes don't match when linking
+## The codes don't match when linking
 
 Don't approve. Cancel, and run `clipsync link` again. If they differ again,
 something between the devices and the server is swapping keys.
+
+## "The key the server returned does not match" when approving
+
+If you approve from a computer, its agent may be older than the new one's.
+Run `clipsync update` there, or approve from the web app. If both are up to
+date, treat it like codes that don't match.
 
 ## "Too many pending link requests"
 
