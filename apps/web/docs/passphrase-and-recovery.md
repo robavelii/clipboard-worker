@@ -91,6 +91,10 @@ database for example. A re-key moves the account to a new vault key and
 re-encrypts history under it, so the old key opens nothing written since and
 nothing already stored.
 
+You see the devices that will get the new key before anything happens, and it
+goes to exactly those. If there is one you don't recognize, stop and revoke it
+first. In a script, `--yes` skips the question.
+
 It needs the passphrase. Every other device keeps working with nothing to type:
 each receives a copy of the new key sealed to its own device key, and picks it up
 as soon as it hears of the re-key or next starts. The recovery key gets a copy

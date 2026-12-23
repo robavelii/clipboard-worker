@@ -92,7 +92,7 @@ describe("a re-key", () => {
     // Published by something that does not hold the vault key.
     await put(stranger, { publicKey: (await generateDeviceKeypair(false)).publicKey, voucher: VOUCHER, epoch: 0 });
 
-    const done = await rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass);
+    const done = await rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass, await client.devices());
     const phoneAfter = await listed(owner, phone.deviceId);
     expect(
       await verifyKeyVoucher(
@@ -108,7 +108,7 @@ describe("a re-key", () => {
     const { owner, phone, pass, client, ring } = await account();
     const keypair = await generateDeviceKeypair(false);
     await put(phone, { publicKey: keypair.publicKey }); // an older client
-    await rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass);
+    await rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass, await client.devices());
     expect((await listed(phone)).keyVoucher).toBeNull();
 
     const next = await refreshVaultRing(clientFor(phone), keypair, phone.deviceId, ring, phone.userId);
@@ -128,7 +128,7 @@ describe("a re-key", () => {
     const recovery = { kind: "recovery", account: owner.userId, id: "", publicKey: before.publicKey! } as const;
     expect(await verifyKeyVoucher(currentKey(ring), { ...recovery, epoch: 0 }, before.voucher)).toBe(true);
 
-    const done = await rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass);
+    const done = await rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass, await client.devices());
     const after = await client.recoveryStatus();
     expect(await verifyKeyVoucher(currentKey(done.ring), { ...recovery, epoch: 1 }, after.voucher)).toBe(true);
   });
@@ -139,7 +139,7 @@ describe("a re-key", () => {
     // The same key, under a vault key that is not the account's.
     const real = client.recoveryStatus.bind(client);
     client.recoveryStatus = async () => ({ ...(await real()), voucher: VOUCHER });
-    await rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass);
+    await rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass, await client.devices());
     expect((await real()).voucher).toBeNull();
   });
 });

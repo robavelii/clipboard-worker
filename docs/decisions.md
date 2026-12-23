@@ -2129,3 +2129,19 @@ Traps:
   its word. The web app updates with the server, so approving there works.
 - A link cut short in copying must not pass for an older one, which would end
   in a refusal on the other device. `parseLinkUrl` checks each part's length.
+
+## 58. A re-key asks who gets the new key
+
+Re-keying used to take whatever devices the server listed at that moment. It
+now shows them first, with when each was added and last seen, and seals the
+new key only to the ones on that list.
+
+**The agreed list is an argument, not a question asked inside.** `rekeyVault`
+takes the devices the caller showed, so it can't be called without one. It
+fetches the list again when it runs, and seals to a device only if it is on
+both with the same public key. One that joined or changed its key in between
+is left out and named afterwards; one revoked in between is dropped.
+
+**It says no by default.** The CLI asks before the passphrase and stops on
+anything but yes. That breaks a script that only set `CLIPSYNC_PASSPHRASE`; it
+has to add `--yes`, which is the point of asking.

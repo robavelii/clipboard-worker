@@ -5,7 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { hostname, platform as osPlatform } from "node:os";
 import { basename, extname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { Credentials, Platform } from "@clipsync/protocol";
+import type { Credentials, Device, Platform } from "@clipsync/protocol";
 import { DecryptError, openVault } from "@clipsync/crypto";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
 import {
@@ -19,7 +19,7 @@ import { deleteAccountWithPassphrase, requestSignupCode, setAccountEmail, signIn
 import { createInvite } from "@clipsync/client/invite";
 import { recoverAccount, setUpRecovery } from "@clipsync/client/recovery";
 import { downloadFile, uploadFile } from "@clipsync/client/files";
-import { reencryptHistory, rekeyVault } from "@clipsync/client/rekey";
+import { reencryptHistory, rekeyRecipients, rekeyVault } from "@clipsync/client/rekey";
 import {
   currentKey,
   decryptClip,
@@ -86,7 +86,8 @@ Usage
   clipsync recover --url <url> [--revoke-others]        Forgot the passphrase: reset it with the recovery key
   clipsync devices [--revoke <id> [--rekey]]            List or revoke devices
   clipsync devices --rename <id> <name>                 Rename a device
-  clipsync rekey [--finish]                             Move to a new vault key (after a revoke)
+  clipsync rekey [--yes]                                Move to a new vault key (after a revoke)
+  clipsync rekey --finish                               Resume re-encryption that was interrupted
   clipsync status                                       Show current configuration
   clipsync watch                                        Print each clipboard change as it happens (a check)
   clipsync install [--dry-run]                          Run the agent in the background at login
@@ -911,7 +912,7 @@ function formatBytes(n: number): string {
   return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
-async function cmdDevices(opts: { revoke?: string; rekey?: boolean; rename?: string; name?: string }): Promise<void> {
+async function cmdDevices(opts: { revoke?: string; rekey?: boolean; yes?: boolean; rename?: string; name?: string }): Promise<void> {
   const config = await requireConfig();
   const api = new ApiClient(config.baseUrl, config.token);
 
@@ -927,7 +928,7 @@ async function cmdDevices(opts: { revoke?: string; rekey?: boolean; rename?: str
     console.log(`Revoked ${opts.revoke}.`);
     if (opts.rekey) {
       console.log();
-      return cmdRekey({});
+      return cmdRekey({ yes: opts.yes });
     }
     console.log(
       "It can no longer sync, but it still holds the vault key. To make sure it\n" +
@@ -956,12 +957,13 @@ async function cmdDevices(opts: { revoke?: string; rekey?: boolean; rename?: str
  * opens every clip. After a re-key it opens none written since, and none
  * already re-encrypted. Active devices get the new key sealed to their device
  * key and switch over by themselves; ones without a device key are listed
- * and must be enrolled again.
+ * and must be enrolled again. The list is shown first and the key goes to
+ * exactly those on it (decisions §58); `--yes` is for scripts.
  *
  * `--finish` resumes re-encryption if it was interrupted, and needs no
  * passphrase: it only moves clips between keys this device already holds.
  */
-async function cmdRekey(opts: { finish?: boolean }): Promise<void> {
+async function cmdRekey(opts: { finish?: boolean; yes?: boolean }): Promise<void> {
   const loaded = await requireConfig();
   const api = new ApiClient(loaded.baseUrl, loaded.token);
   const { config, ring } = await freshRing(loaded, api);
@@ -987,6 +989,24 @@ async function cmdRekey(opts: { finish?: boolean }): Promise<void> {
     "Re-keying moves every device to a new vault key and re-encrypts your\n" +
       "history under it. Revoked devices get nothing.\n",
   );
+  const { devices } = await api.devices();
+  const { receive, left } = rekeyRecipients(devices);
+  const show = (d: Device) =>
+    console.log(
+      `  ${d.name.padEnd(16)} ${d.platform.padEnd(8)} added ${new Date(d.createdAt).toLocaleDateString()}, ` +
+        `seen ${relativeTime(d.lastSeen)}${d.id === config.deviceId ? " (this device)" : ""}`,
+    );
+  console.log("These devices get the new key:");
+  receive.forEach(show);
+  if (left.length) {
+    console.log("\nThese have no device key, so they don't, and must be enrolled again:");
+    left.forEach(show);
+  }
+  console.log("\nIf there is one you don't recognise, revoke it first: clipsync devices");
+  if (!opts.yes && !/^y(es)?$/i.test(await ask("Re-key for these devices? [y/N] "))) {
+    throw new Error("not confirmed -- the vault was not re-keyed (scripts can pass --yes)");
+  }
+  console.log();
   const passphrase =
     process.env.CLIPSYNC_PASSPHRASE ?? (await askSecret("Passphrase: "));
 
@@ -996,7 +1016,7 @@ async function cmdRekey(opts: { finish?: boolean }): Promise<void> {
       api,
       { account: config.userId, kdfSalt: config.kdfSalt, ring },
       passphrase,
-      { onRotated: save, onProgress: progress },
+      { devices, onRotated: save, onProgress: progress },
     );
   } catch (err) {
     if (err instanceof DecryptError) {
@@ -1015,7 +1035,7 @@ async function cmdRekey(opts: { finish?: boolean }): Promise<void> {
     );
   }
   if (result.unsealed.length) {
-    console.log("\nThese devices have no device key, so they did not get the new one.");
+    console.log("\nThese devices did not get the new key.");
     console.log("They can read old clips but not new ones; enrol them again:");
     for (const device of result.unsealed) {
       console.log(`  ${device.name} (${device.id})`);
@@ -1379,6 +1399,7 @@ async function main(): Promise<void> {
       rename: { type: "string" },
       rekey: { type: "boolean" },
       finish: { type: "boolean" },
+      yes: { type: "boolean", short: "y" },
       number: { type: "string", short: "n" },
       full: { type: "boolean", short: "f" },
       output: { type: "string", short: "o" },
@@ -1452,9 +1473,9 @@ async function main(): Promise<void> {
     case "recover":
       return cmdRecover({ url: values.url, name: values.name, email: values.email, revokeOthers: values["revoke-others"] });
     case "devices":
-      return cmdDevices({ revoke: values.revoke, rekey: values.rekey, rename: values.rename, name: positionals.slice(1).join(" ") });
+      return cmdDevices({ revoke: values.revoke, rekey: values.rekey, yes: values.yes, rename: values.rename, name: positionals.slice(1).join(" ") });
     case "rekey":
-      return cmdRekey({ finish: values.finish });
+      return cmdRekey({ finish: values.finish, yes: values.yes });
     case "status":
       return cmdStatus();
     case "watch":

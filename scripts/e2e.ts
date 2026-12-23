@@ -620,7 +620,7 @@ const rekeyed = await rekeyVault(
   pcApi,
   { account: pc.userId, kdfSalt: pc.kdfSalt, ring: ringOf(vaultKey, EPOCH) },
   PASS,
-  { onRotated: (ring) => { storedFirst = ring; } },
+  { ...(await pcApi.devices()), onRotated: (ring) => { storedFirst = ring; } },
 );
 const NEXT = EPOCH + 1;
 const newKey = currentKey(rekeyed.ring);
