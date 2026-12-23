@@ -32,6 +32,15 @@ SHA-256 and accepts a new wrapped key only from someone who presents it. So a
 device that holds the vault key but never knew the passphrase, a phone that
 joined by QR, can read but cannot change the passphrase and lock you out.
 
+### The at-rest key
+
+A server can be given a secret of its own, the at-rest key, that is never in the
+database. It then stores the wrapped vault key encrypted, and the proof's hash
+as an HMAC, so a copy of the database or a backup has nothing to check a guess
+at a passphrase against. It is off until the operator sets it: see
+[self-hosting](self-host.md#the-at-rest-key) and
+[Cloudflare](cloudflare.md#the-at-rest-key).
+
 ## Authenticated envelopes
 
 Each clip's ciphertext is bound to your account and to a small header: which
@@ -146,9 +155,12 @@ else on that host is on HTTPS too.
 - **The admin secret.** Whoever holds it can make the first account, mint
   invites, and, together with one of your enrolled devices, reset your
   passphrase. It cannot read clips.
-- **Weak passphrases.** Whoever steals the database can guess passphrases
-  offline. The server keeps the salt and the wrapped vault key, and 600,000
-  rounds of PBKDF2 only slow the guessing down. Use a long passphrase: four or
-  more random words, or one your password manager makes.
+- **Weak passphrases, on a server without an at-rest key.** The server keeps the
+  salt, the wrapped vault key and the proof's hash. Without
+  [an at-rest key](#the-at-rest-key), whoever steals the database can guess
+  passphrases offline, and 600,000 rounds of PBKDF2 only slow that down.
+  Someone who takes the server's settings as well as its database can guess
+  either way. Use a long passphrase: four or more random words, or one your
+  password manager makes.
 - **Older clips.** Clips stored before authenticated envelopes carry no header
   until a re-key re-encrypts them.

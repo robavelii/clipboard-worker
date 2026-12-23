@@ -157,7 +157,9 @@ export async function resetPassphraseAsAdmin(
   api: ApiClient,
   opts: { adminSecret: string; account: string; kdfSalt: string; ring: VaultRing; newPassphrase: string },
 ): Promise<void> {
-  const { keyEpoch } = await api.vaultKey();
+  // Not vaultKey(): a server that lost its at-rest key can't answer that, and
+  // this reset is the way back (decisions §64).
+  const { epoch: keyEpoch } = await api.sealedVaultKey();
   if (keyEpoch !== opts.ring.current) {
     throw new Error(
       `this device is on epoch ${opts.ring.current} but the vault is at ${keyEpoch} -- restart it to pick up the current key first`,

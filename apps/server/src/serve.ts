@@ -43,6 +43,10 @@ The first device enrols with the admin secret: CLIPSYNC_ADMIN_SECRET if
 set, otherwise one generated into <data>/admin-secret on first start.
 The web UI needs HTTPS anywhere but localhost; agents work over HTTP.
 
+CLIPSYNC_AT_REST_KEY, 32 random characters or more, keeps a copy of the
+database from being used to guess passphrases. Keep a copy of the key: without
+it, nobody can sign in with a passphrase until it is reset.
+
 More accounts: CLIPSYNC_SIGNUP=open lets anyone sign up with an email
 address, which needs CLIPSYNC_SMTP_HOST, _USER, _PASSWORD and
 CLIPSYNC_MAIL_FROM (CLIPSYNC_SMTP_PORT, default 465, TLS). Without it, an
@@ -113,6 +117,7 @@ export async function serve(argv: string[], defaults: ServeDefaults): Promise<vo
     port,
     trustProxy: values["trust-proxy"],
     adminSecret: secret,
+    atRestKey: process.env.CLIPSYNC_AT_REST_KEY,
     vars: {
       R2_CLASS_A_BUDGET: UNMETERED,
       R2_CLASS_B_BUDGET: UNMETERED,
@@ -139,6 +144,7 @@ export async function serve(argv: string[], defaults: ServeDefaults): Promise<vo
       data: dataDir,
       web: typeof web === "string" ? web : web ? "built in" : "none (API only)",
       adminSecret: source,
+      atRestKey: process.env.CLIPSYNC_AT_REST_KEY ? "the environment" : "none",
       trustProxy: values["trust-proxy"],
     }),
   );
