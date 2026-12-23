@@ -35,7 +35,17 @@ export interface UnlockedVault {
  * What the server says about an account's vault: the credentials from
  * enrolling, or the account's id with a fresh `api.vaultKey()`.
  */
-export type LockedVault = Pick<Credentials, "userId" | "kdfSalt" | "wrappedVaultKey" | "keyEpoch">;
+export type LockedVault = Pick<Credentials, "userId" | "kdfSalt" | "kdf" | "wrappedVaultKey" | "keyEpoch">;
+
+/**
+ * A passphrase as the account takes it now, for an enrolled device. Asks the
+ * server which KDF that is: another device may have changed the passphrase,
+ * and the KDF with it, since this one enrolled.
+ */
+export async function openAccount(api: ApiClient, passphrase: string): Promise<OpenedVault> {
+  const { kdfSalt, kdf } = await api.vaultKey();
+  return openVault(passphrase, kdfSalt, kdf);
+}
 
 /**
  * Register this passphrase's proof, for accounts from before proofs existed.
@@ -70,23 +80,24 @@ async function registerProof(
 export async function unlockVault(
   api: ApiClient,
   passphrase: string,
-  { userId, kdfSalt, wrappedVaultKey, keyEpoch }: LockedVault,
+  { userId, kdfSalt, kdf, wrappedVaultKey, keyEpoch }: LockedVault,
   isNewAccount = false,
 ): Promise<UnlockedVault> {
-  const opened = await openVault(passphrase, kdfSalt);
+  const opened = await openVault(passphrase, kdfSalt, kdf);
 
-  const fromWrapped = async (wrapped: string, epoch: number): Promise<UnlockedVault> => ({
-    vaultKey: await unwrapVaultKey(opened.kek, wrapped, { account: userId, epoch }),
+  const fromWrapped = async (by: OpenedVault, wrapped: string, epoch: number): Promise<UnlockedVault> => ({
+    vaultKey: await unwrapVaultKey(by.kek, wrapped, { account: userId, epoch }),
     migrated: false,
-    proofConflict: await registerProof(api, opened),
+    proofConflict: await registerProof(api, by),
   });
 
-  if (wrappedVaultKey) return fromWrapped(wrappedVaultKey, keyEpoch ?? 0);
+  if (wrappedVaultKey) return fromWrapped(opened, wrappedVaultKey, keyEpoch ?? 0);
 
   const vaultKey = isNewAccount ? generateVaultKey() : opened.legacyVaultKey;
   try {
     await api.putVaultKey({
       wrappedVaultKey: await wrapVaultKey(opened.kek, vaultKey),
+      kdf,
       authHash: await authHashOf(opened.authProof),
     });
   } catch (err) {
@@ -95,7 +106,8 @@ export async function unlockVault(
     if (!(err instanceof ApiRequestError && err.status === 403)) throw err;
     const current = await api.vaultKey();
     if (!current.wrappedVaultKey) throw err;
-    return fromWrapped(current.wrappedVaultKey, current.keyEpoch);
+    const by = (current.kdf ?? null) === (kdf ?? null) ? opened : await openVault(passphrase, kdfSalt, current.kdf);
+    return fromWrapped(by, current.wrappedVaultKey, current.keyEpoch);
   }
   return { vaultKey, migrated: true, proofConflict: false };
 }
@@ -118,12 +130,12 @@ export async function changePassphrase(
   currentPassphrase: string,
   newPassphrase: string,
 ): Promise<void> {
-  const { wrappedVaultKey, keyEpoch } = await api.vaultKey();
+  const { wrappedVaultKey, keyEpoch, kdf } = await api.vaultKey();
   if (!wrappedVaultKey) {
     throw new Error("this account has no wrapped vault key yet -- unlock it once first");
   }
 
-  const current = await openVault(currentPassphrase, kdfSalt);
+  const current = await openVault(currentPassphrase, kdfSalt, kdf);
   const vaultKey = await unwrapVaultKey(current.kek, wrappedVaultKey, { account, epoch: keyEpoch });
 
   if (await registerProof(api, current)) {
@@ -133,9 +145,11 @@ export async function changePassphrase(
     );
   }
 
-  const next = await openVault(newPassphrase, kdfSalt);
+  // The account's own KDF, not yet always ARGON2ID (decisions §66).
+  const next = await openVault(newPassphrase, kdfSalt, kdf);
   await api.putVaultKey({
     wrappedVaultKey: await wrapVaultKey(next.kek, vaultKey),
+    kdf,
     authHash: await authHashOf(next.authProof),
     authProof: current.authProof,
     keyEpoch,

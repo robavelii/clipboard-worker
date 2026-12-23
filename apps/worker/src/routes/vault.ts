@@ -32,7 +32,7 @@ import {
 import { requireDevice, type AuthVars } from "../auth";
 import { passphraseLimit } from "../limits";
 import { forStorage, storedHashes } from "../at-rest";
-import { getUserById, KEY_VOUCHER_PATTERN, WRAPPED_KEY_PATTERN } from "../db";
+import { assertKdf, getUserById, KEY_VOUCHER_PATTERN, WRAPPED_KEY_PATTERN } from "../db";
 import { sha256 } from "../ids";
 
 /**
@@ -71,6 +71,7 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     if (!user) throw new HTTPException(500, { message: "account missing" });
     return c.json<VaultKeyResponse>({
       kdfSalt: user.kdf_salt,
+      kdf: user.kdf,
       wrappedVaultKey: user.wrapped_vault_key,
       keyEpoch: user.key_epoch,
     });
@@ -299,14 +300,15 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       });
     }
     const authHash = assertAuthHash(body.authHash);
+    const kdf = assertKdf(body.kdf);
     const userId = c.var.device.userId;
 
     const store = await forStorage(c.env, userId, wrapped, authHash);
     const first = await c.env.DB.prepare(
-      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?
+      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?, kdf = ?
         WHERE id = ? AND wrapped_vault_key IS NULL`,
     )
-      .bind(store.wrapped, store.authHash, userId)
+      .bind(store.wrapped, store.authHash, kdf, userId)
       .run();
     if (first.meta.changes) return c.json({ ok: true });
 
@@ -321,10 +323,10 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       throw new HTTPException(400, { message: "keyEpoch must be an integer" });
     }
     const rotated = await c.env.DB.prepare(
-      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?
-        WHERE id = ? AND auth_hash IN (?, ?) AND (?6 IS NULL OR key_epoch = ?6)`,
+      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?, kdf = ?
+        WHERE id = ? AND auth_hash IN (?, ?) AND (?7 IS NULL OR key_epoch = ?7)`,
     )
-      .bind(store.wrapped, store.authHash, userId, ...(await storedHashes(c.env, userId, await sha256(body.authProof))), epoch ?? null)
+      .bind(store.wrapped, store.authHash, kdf, userId, ...(await storedHashes(c.env, userId, await sha256(body.authProof))), epoch ?? null)
       .run();
     if (!rotated.meta.changes) {
       const user = await getUserById(c.env, c.var.device.userId);

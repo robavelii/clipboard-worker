@@ -90,7 +90,7 @@ The shared packages exist so one implementation of each flow runs on all three s
 ### Key hierarchy (`packages/crypto/src/index.ts`)
 
 ```
-passphrase --PBKDF2(salt, 600k)--> master --HKDF("clipsync:kek:v1")--> KEK --wraps--> vault key (32 random bytes)
+passphrase --KDF(salt)-----------> master --HKDF("clipsync:kek:v1")--> KEK --wraps--> vault key (32 random bytes)
                                           `--HKDF("clipsync:auth:v1")--> authProof (server keeps SHA-256 = users.auth_hash)
 vault key --HKDF("clipsync:enc:v1")----> AES-GCM-256 (clip envelopes "v2.<header>.<iv>.<ct>", AAD = account + header; legacy "v1.<iv>.<ct>")
 vault key --HKDF("clipsync:dedupe:v1")-> HMAC-SHA256 (contentHash: dedupe tag, never a bare digest)
@@ -99,6 +99,7 @@ device key (P-256) <--ECDH-- re-key seals each new vault key to it ("d1.", crypt
 ```
 
 - The server stores only the salt, the *wrapped* vault key (`k1.…`) and `auth_hash`. Clients also read `k2.…`, bound to the account id and epoch, but nothing writes it until a release that reads it is out (decisions §59).
+- **The KDF is per account** (decisions §66): `users.kdf`, null for PBKDF2 at 600k or `ARGON2ID`. Every response with `kdfSalt` carries `kdf`, and every write of a wrapped key names the one it used. Pass both to `openVault`, from the server's answer and never from stored credentials (`openAccount` does this for an enrolled device). Nothing chooses Argon2id until a release that reads it is out.
 - **At rest** (`src/at-rest.ts`, decisions §64). With the secret `AT_REST_KEY` set, `users.wrapped_vault_key` is stored as `s1.…` and `auth_hash` as `p1.…`. Read an account through `getUserById`/`adminUser`, or `openUser` on a row; write the two with `forStorage`; compare a proof with `provesPassphrase`, or `auth_hash IN (?, ?)` and `storedHashes`. Never read or write either column directly. The Worker tests run with it set.
 - **Replacing the wrapped key needs the current passphrase's `authProof`** (`PUT /api/vault/key`); only the first wrap is exempt, and one operator escape hatch: `POST /api/account/passphrase-reset` (`clipsync passphrase --reset`, decisions §50) takes the admin secret *and* a device token of the account, guarded on `key_epoch`, and the client first proves its key opens the account's clips. Devices joined by link or invite hold the vault key but not the passphrase, so they can read but never rotate (decisions §19). Accounts predating proofs register one on first passphrase unlock (`POST /api/vault/auth`, first use wins); `unlockVault` does this every time and reports `proofConflict`.
 - Devices hold the vault key, not the passphrase. Agent: `~/.config/clipsync/config.json` (0600). Web: sessionStorage, or localStorage if opted in.

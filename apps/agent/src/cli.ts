@@ -6,7 +6,7 @@ import { hostname, platform as osPlatform } from "node:os";
 import { basename, extname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { Credentials, Device, Platform } from "@clipsync/protocol";
-import { DecryptError, openVault } from "@clipsync/crypto";
+import { DecryptError } from "@clipsync/crypto";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
 import {
   approveLink,
@@ -17,7 +17,7 @@ import {
 } from "@clipsync/client/link";
 import { deleteAccountWithPassphrase, requestSignupCode, revokeWithPassphrase, setAccountEmail, signIn, signUp } from "@clipsync/client/account";
 import { createInvite } from "@clipsync/client/invite";
-import { recoverAccount, setUpRecovery } from "@clipsync/client/recovery";
+import { recoverAccount, removeRecoveryKey, setUpRecovery } from "@clipsync/client/recovery";
 import { downloadFile, uploadFile } from "@clipsync/client/files";
 import { reencryptHistory, rekeyRecipients, rekeyVault } from "@clipsync/client/rekey";
 import {
@@ -317,8 +317,7 @@ async function cmdRecovery(action: string | undefined): Promise<void> {
   }
 
   if (action === "off") {
-    const { authProof } = await openVault(await askSecret("Passphrase: "), config.kdfSalt);
-    await api.removeRecovery(authProof);
+    await removeRecoveryKey(api, await askSecret("Passphrase: "));
     console.log("The recovery key is removed. Without it, a forgotten passphrase means starting again.");
     return;
   }
@@ -925,7 +924,7 @@ async function cmdDevices(opts: { revoke?: string; rekey?: boolean; yes?: boolea
     if (device.id === config.deviceId) throw new Error("that is this device -- `clipsync logout` signs it out");
     console.log(`Signing out ${printable(device.name)}.`);
     const passphrase = process.env.CLIPSYNC_PASSPHRASE ?? (await askSecret("Passphrase: "));
-    await revokeWithPassphrase(api, device.id, passphrase, config.kdfSalt);
+    await revokeWithPassphrase(api, device.id, passphrase);
     console.log(`Revoked ${opts.revoke}.`);
     if (opts.rekey) {
       console.log();
@@ -1335,7 +1334,7 @@ async function cmdEmail(email: string | undefined): Promise<void> {
   console.log(`A code is on its way to ${email}.`);
   const code = await ask("Code from the email: ");
   const passphrase = await askSecret("Passphrase: ");
-  const set = await setAccountEmail(api, { email, code, passphrase, kdfSalt: config.kdfSalt });
+  const set = await setAccountEmail(api, { email, code, passphrase });
   console.log(`The account's address is now ${set}.`);
 }
 
@@ -1354,7 +1353,7 @@ async function cmdDeleteAccount(byEmail: boolean): Promise<void> {
     console.log("A code is on its way to the account's email address.");
     await api.deleteAccount({ emailCode: await ask("Code from the email: ") });
   } else {
-    await deleteAccountWithPassphrase(api, await askSecret("Passphrase: "), config.kdfSalt);
+    await deleteAccountWithPassphrase(api, await askSecret("Passphrase: "));
   }
   await clearConfig();
   await clearTrayCredentials();

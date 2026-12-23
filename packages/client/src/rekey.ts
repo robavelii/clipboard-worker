@@ -235,7 +235,7 @@ export async function rekeyVault(
   passphrase: string,
   { devices: agreed, onRotated, onProgress }: RekeyOptions,
 ): Promise<RekeyResult> {
-  const { wrappedVaultKey, keyEpoch } = await api.vaultKey();
+  const { wrappedVaultKey, keyEpoch, kdf } = await api.vaultKey();
   if (!wrappedVaultKey) {
     throw new Error("this account has no wrapped vault key yet -- unlock it once first");
   }
@@ -247,7 +247,7 @@ export async function rekeyVault(
   }
 
   // A wrong passphrase fails here, locally, before anything is sent.
-  const opened = await openVault(passphrase, kdfSalt);
+  const opened = await openVault(passphrase, kdfSalt, kdf);
   if ((await unwrapVaultKey(opened.kek, wrappedVaultKey, { account, epoch: keyEpoch })) !== currentKey(ring)) {
     throw new Error("the passphrase opens a different vault key than this device holds");
   }

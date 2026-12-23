@@ -7,13 +7,16 @@
  *
  * Key hierarchy:
  *
- *   passphrase --PBKDF2(salt, 600k)--> master --HKDF("kek")--> KEK
+ *   passphrase --KDF(salt)--> master ----------HKDF("kek")--> KEK
  *                                          |                     |
  *                                          `--HKDF("auth")--> passphrase proof
  *                                                     unwraps    v
  *   vault key (32 random bytes) <------------- wrapped vault key (server-held)
  *        |--HKDF("enc")-----> AES-GCM-256 key
  *        `--HKDF("dedupe")--> HMAC-SHA256 key
+ *
+ * The KDF is per account: PBKDF2 at 600k iterations, or Argon2id (see
+ * {@link ARGON2ID}).
  *
  * The vault key, not the passphrase, is what actually protects clips. The
  * passphrase only unlocks it. That indirection buys two things:
@@ -33,6 +36,12 @@
  */
 
 export const PBKDF2_ITERATIONS = 600_000;
+/**
+ * An account whose passphrase goes through Argon2id says so with this name,
+ * and one that says nothing uses PBKDF2. The name stands for the settings as
+ * well (argon2id.ts), so changing them means a new name (decisions §66).
+ */
+export const ARGON2ID = "argon2id-v1";
 export const ENVELOPE_PREFIX = "v1";
 export const WRAPPED_KEY_PREFIX = "k1";
 /** Bound to its account and epoch (decisions §59). */
@@ -72,13 +81,18 @@ export function generateVaultKey(): VaultKey {
   return toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
+/** Whether this build can open an account that names `kdf`; null is PBKDF2. */
+export function isKnownKdf(kdf: unknown): kdf is string | null {
+  return kdf === null || kdf === ARGON2ID;
+}
+
 async function pbkdf2Master(
   passphrase: string,
   salt: Uint8Array<ArrayBuffer>,
 ): Promise<ArrayBuffer> {
   const pw = await crypto.subtle.importKey(
     "raw",
-    enc.encode(passphrase.normalize("NFKC")),
+    enc.encode(passphrase),
     "PBKDF2",
     false,
     ["deriveBits"],
@@ -123,15 +137,26 @@ export interface OpenedVault {
 /**
  * Turn a passphrase into the key-encryption key.
  *
- * Intentionally slow (~0.5s). Runs PBKDF2 once and returns both products, so
+ * Intentionally slow (~0.5s). Runs the KDF once and returns both products, so
  * callers never pay for it twice.
+ *
+ * `kdf` is what the server says the account uses, always with the salt: a
+ * passphrase change on another device may have moved it since enrolment.
  */
 export async function openVault(
   passphrase: string,
   saltB64: string,
+  kdf: string | null = null,
 ): Promise<OpenedVault> {
+  if (!isKnownKdf(kdf)) {
+    throw new Error("this account's passphrase needs a newer version of ClipSync -- update this device");
+  }
   const salt = fromBase64Url(saltB64);
-  const masterBits = await pbkdf2Master(passphrase, salt);
+  const typed = passphrase.normalize("NFKC");
+  const masterBits =
+    kdf === ARGON2ID
+      ? await (await import("./argon2id")).argon2idMaster(typed, salt)
+      : await pbkdf2Master(typed, salt);
   const master = await hkdfSource(masterBits);
 
   const kek = await crypto.subtle.deriveKey(

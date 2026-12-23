@@ -130,6 +130,7 @@ export const authRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       deviceId,
       token,
       kdfSalt: user.kdf_salt,
+      kdf: user.kdf,
       wrappedVaultKey: user.wrapped_vault_key,
       createdAccount,
       keyEpoch: user.key_epoch,
@@ -148,6 +149,7 @@ export const authRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       deviceName: device.deviceName,
       platform: assertPlatform(device.platform),
       kdfSalt: user.kdf_salt,
+      kdf: user.kdf,
       wrappedVaultKey: user.wrapped_vault_key,
       keyEpoch: user.key_epoch,
     });

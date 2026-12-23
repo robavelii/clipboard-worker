@@ -80,7 +80,7 @@ server you run serves its own copy at `/docs`. The Markdown sources are in
 
 A random 32-byte vault key encrypts every clip (AES-GCM-256, with an
 authenticated header naming the device, time and type) and keys the HMAC
-dedupe tags. The passphrase only unwraps that key (PBKDF2, 600k iterations)
+dedupe tags. The passphrase only unwraps that key (through PBKDF2, 600k iterations)
 and never leaves the device it is typed on. New devices receive the key sealed
 under a one-time QR secret or over ECDH with a fingerprint check, so nobody
 types the passphrase twice and the server relays only what it cannot open.

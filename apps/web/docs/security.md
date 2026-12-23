@@ -23,9 +23,13 @@ more: see [the server's own code](#what-is-not-protected).
 
 The **vault key**, 32 random bytes, protects clips: HKDF derives an AES-GCM-256
 key for content and an HMAC-SHA256 key for dedupe tags from it. The passphrase
-only unlocks it: PBKDF2-SHA256 with 600,000 iterations over a per-account salt,
-then HKDF to a key-encryption key that wraps the vault key. The server stores the
+only unlocks it: a slow function over a per-account salt, PBKDF2-SHA256 with
+600,000 iterations or Argon2id with 64 MiB of memory, then HKDF to a key-encryption key that wraps the vault key. The server stores the
 wrapped form and cannot open it.
+
+Argon2id costs whoever is guessing far more, because every guess needs the
+memory. This version opens accounts that use it, and none do yet: agents have
+to be able to read it before anything writes it.
 
 A second HKDF output of the passphrase is a **proof**: the server keeps its
 SHA-256 and accepts a new wrapped key only from someone who presents it. So a

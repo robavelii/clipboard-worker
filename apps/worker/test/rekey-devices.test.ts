@@ -30,7 +30,7 @@ async function account() {
   };
   const rekey = (devices: Awaited<ReturnType<typeof client.devices>>["devices"]) =>
     rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass, { devices });
-  const revoke = (id: string) => revokeWithPassphrase(client, id, pass, owner.kdfSalt);
+  const revoke = (id: string) => revokeWithPassphrase(client, id, pass);
   return { owner, client, join, rekey, revoke };
 }
 

@@ -13,7 +13,7 @@
 
 import { ApiClient, ApiRequestError } from "@clipsync/client";
 import { changePassphrase, unlockVault } from "@clipsync/client/vault";
-import { deleteAccountWithPassphrase, revokeWithPassphrase } from "@clipsync/client/account";
+import { deleteAccountWithPassphrase, revokeWithPassphrase, signIn } from "@clipsync/client/account";
 import { recoverAccount, setUpRecovery } from "@clipsync/client/recovery";
 import { claimInvite, createInvite, parseInviteUrl } from "@clipsync/client/invite";
 import { inviteProof } from "@clipsync/crypto";
@@ -25,7 +25,7 @@ import {
 } from "@clipsync/client/link";
 import { createLinkKeypair } from "@clipsync/crypto";
 import { dedupeHash, openClip, sealClip, vaultKeysFrom, type VaultKeys } from "@clipsync/crypto";
-import { authHashOf, generateRecoveryKey, openVault, wrapVaultKey } from "@clipsync/crypto";
+import { ARGON2ID, authHashOf, generateRecoveryKey, openVault, wrapVaultKey } from "@clipsync/crypto";
 import { generateDeviceKeypair, openVaultKeyForDevice, verifyKeyVoucher } from "@clipsync/crypto";
 import {
   reencryptHistory,
@@ -480,7 +480,7 @@ received.length = 0;
 
 await expectStatus("a token alone cannot revoke another device",
   () => pcApi.revokeDevice(laptop.deviceId), 403);
-await revokeWithPassphrase(pcApi, laptop.deviceId, PASS, pc.kdfSalt);
+await revokeWithPassphrase(pcApi, laptop.deviceId, PASS);
 await expectStatus("revoked token stops working", () => laptopApi.me(), 401);
 check("revocation closes the device's open socket",
   await waitFor(() => revokedCloseCode !== null),
@@ -733,12 +733,12 @@ check("the passphrase unlocks the new key",
   (await unlockVault(pcApi, PASS, { ...pc, ...(await pcApi.vaultKey()) }))
     .vaultKey === newKey);
 
-await revokeWithPassphrase(pcApi, linked.credentials.deviceId, PASS, pc.kdfSalt);
+await revokeWithPassphrase(pcApi, linked.credentials.deviceId, PASS);
 check("the devices left are told which one was revoked, and by which",
   await waitFor(() => phoneReceived.some((m) =>
     m.type === "device.revoked" && m.deviceId === linked.credentials.deviceId && m.origin === pc.deviceId)));
 phoneSocket.close();
-await revokeWithPassphrase(pcApi, phone.credentials.deviceId, PASS, pc.kdfSalt);
+await revokeWithPassphrase(pcApi, phone.credentials.deviceId, PASS);
 
 // A second account on the same server (decisions §43-§45): made by an admin
 // invite, so the suite needs no mail; then it must not reach the first
@@ -759,7 +759,7 @@ const secondClips = await secondApi.listClips();
 check("the second account sees none of the first account's clips",
   !secondClips.clips.some((c) => c.id === afterRekey.id || c.id === beforeRekey.id));
 await expectStatus("the second account cannot read the first's clip", () => secondApi.getClip(afterRekey.id), 404);
-await expectStatus("the second account cannot revoke the first's device", () => revokeWithPassphrase(secondApi, pc.deviceId, OTHER_PASS, second.kdfSalt), 404);
+await expectStatus("the second account cannot revoke the first's device", () => revokeWithPassphrase(secondApi, pc.deviceId, OTHER_PASS), 404);
 check("the first account's device still works", (await pcApi.me()).deviceId === pc.deviceId);
 
 const { kdfSalt: secondSalt } = await new ApiClient(BASE).signinSalt(OTHER_EMAIL);
@@ -780,6 +780,26 @@ check("the passphrase signs a new device into the second account, with its key",
   signedIn.userId === second.userId && signedInVault.vaultKey === secondVault.vaultKey);
 await new ApiClient(BASE, signedIn.token).revokeSelf();
 
+// From here on its passphrase goes through Argon2id (decisions §66), so each
+// thing a passphrase does below also shows that it asks the server which KDF.
+const viaArgon = await openVault(OTHER_PASS, secondSalt, ARGON2ID);
+await secondApi.putVaultKey({
+  wrappedVaultKey: await wrapVaultKey(viaArgon.kek, secondVault.vaultKey),
+  kdf: ARGON2ID,
+  authHash: await authHashOf(viaArgon.authProof),
+  authProof: (await openVault(OTHER_PASS, secondSalt)).authProof,
+  keyEpoch: 0,
+});
+const argonDevice = await signIn({
+  baseUrl: BASE, email: OTHER_EMAIL, passphrase: OTHER_PASS, deviceName: `argon-${RUN}`, platform: "linux",
+});
+check("the passphrase signs in through Argon2id, to the same vault key", argonDevice.vaultKey === secondVault.vaultKey);
+await revokeWithPassphrase(secondApi, argonDevice.credentials.deviceId, OTHER_PASS);
+await expectStatus("and signs that device out again", () => new ApiClient(BASE, argonDevice.credentials.token).me(), 401);
+await changePassphrase(secondApi, { account: second.userId, kdfSalt: second.kdfSalt }, OTHER_PASS, "somewhere in between");
+await changePassphrase(secondApi, { account: second.userId, kdfSalt: second.kdfSalt }, "somewhere in between", OTHER_PASS);
+check("changing the passphrase keeps Argon2id", (await secondApi.vaultKey()).kdf === ARGON2ID);
+
 // The recovery key (decisions §48): the second account's passphrase is
 // forgotten, and the recovery key resets it without touching the vault key.
 const recoveryKey = await setUpRecovery(secondApi, {
@@ -794,10 +814,11 @@ const recovered = await recoverAccount({
 });
 check("the recovery key opens the same vault key and enrols a device",
   recovered.vaultKey === secondVault.vaultKey && recovered.credentials.userId === second.userId);
+check("recovery keeps Argon2id", recovered.credentials.kdf === ARGON2ID);
 await expectStatus("after recovery the old passphrase signs nothing in", async () =>
   new ApiClient(BASE).signin({
     email: OTHER_EMAIL, deviceName: `old-pass-${RUN}`, platform: "linux",
-    authProof: (await openVault(OTHER_PASS, second.kdfSalt)).authProof,
+    authProof: (await openVault(OTHER_PASS, second.kdfSalt, ARGON2ID)).authProof,
   }), 403);
 check("the device enrolled before recovery keeps working", (await secondApi.me()).deviceId === second.deviceId);
 await expectStatus("a recovery key for another account opens nothing", async () =>
@@ -821,12 +842,19 @@ check("the export holds the account's clips, and only as ciphertext",
   !JSON.stringify(exported).includes(SECOND_TEXT) &&
   (await openText(second.userId, secondKeys, exported.clips.find((c) => c.id === secondClip.id)!.envelope)) === SECOND_TEXT);
 await expectStatus("deleting needs the passphrase, not just the token", () => secondApi.deleteAccount({}), 400);
-await deleteAccountWithPassphrase(secondApi, RESET_PASS, second.kdfSalt);
+const secondRekey = await rekeyVault(
+  secondApi, { account: second.userId, kdfSalt: second.kdfSalt, ring: ringOf(secondVault.vaultKey, 0) }, RESET_PASS,
+  { devices: (await secondApi.devices()).devices },
+);
+check("a re-key under Argon2id moves the vault, and the passphrase opens the new key",
+  secondRekey.epoch === 1 &&
+  (await unlockVault(secondApi, RESET_PASS, { ...second, ...(await secondApi.vaultKey()) })).vaultKey === secondRekey.ring.keys["1"]);
+await deleteAccountWithPassphrase(secondApi, RESET_PASS);
 await expectStatus("the deleted account's device is gone", () => secondApi.me(), 401);
 await expectStatus("the deleted account's passphrase signs nothing in", async () =>
   new ApiClient(BASE).signin({
     email: OTHER_EMAIL, deviceName: `after-${RUN}`, platform: "linux",
-    authProof: (await openVault(RESET_PASS, second.kdfSalt)).authProof,
+    authProof: (await openVault(RESET_PASS, second.kdfSalt, ARGON2ID)).authProof,
   }), 403);
 check("the first account is untouched by the deletion", (await pcApi.getClip(afterRekey.id)).id === afterRekey.id);
 

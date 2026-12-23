@@ -2338,3 +2338,42 @@ each revoke would mostly tell people what they had just done.
 
 Trap: agents from before this send no proof, so their `devices --revoke` is
 refused, with a message to use the web app or update.
+
+## 66. The passphrase's KDF is the account's to say
+
+600,000 rounds of PBKDF2 were a constant in the client, so they could never be
+raised: nothing said which accounts used what. `users.kdf` now says. NULL is
+PBKDF2, and `argon2id-v1` is Argon2id with 64 MiB, 3 passes and one lane. It is
+written with the wrapped key it belongs to, and sent wherever the salt is.
+
+**The name stands for the settings**, which are in the client. Were the memory
+and passes sent as numbers, a server could ask for a derivation cheap enough to
+guess against. New settings are a new name. A client that doesn't know a name
+asks to be updated instead of calling the passphrase wrong, and the server
+refuses to store one it doesn't know.
+
+**Nothing chooses Argon2id yet.** Agents already released can't read it, and
+would tell their owners the passphrase was wrong. So this reads it everywhere
+first, as §59 and §60 did for keys. After a release, new and changed
+passphrases move to it. Until then a passphrase change keeps the account's own.
+
+**An enrolled device asks for the KDF each time** and doesn't keep it, because
+another device may have changed the passphrase since. A client from before this
+names none when it writes a key, which correctly records PBKDF2.
+
+**hash-wasm does the work**, because WebCrypto has no Argon2. It needs
+`'wasm-unsafe-eval'` in the page's policy, which allows compiling WebAssembly
+and still not JavaScript from a string. It is loaded only for an account that
+uses it. A test holds it to what Node's own implementation gives.
+
+Trap: the Worker can't run it, because its runtime compiles no WebAssembly from
+bytes. The server never derives anything, but Worker tests that go through the
+real client must stay on PBKDF2. The end-to-end suite covers Argon2id.
+
+Trap: `POST /api/signin/salt` answers for addresses with no account (§62). It
+says PBKDF2, as every account does today. Once some use Argon2id, that answer
+has to be shared out between the two, or it gives the others away.
+
+A server can still tell a client "PBKDF2" for an account that uses Argon2id and
+be sent a proof that is easier to guess from. That is no worse than before, and
+the wrapped key doesn't open with it, so the person sees the sign-in fail.

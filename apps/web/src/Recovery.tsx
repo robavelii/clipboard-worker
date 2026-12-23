@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
-import { setUpRecovery } from "@clipsync/client/recovery";
-import { DecryptError, openVault, type VaultKey } from "@clipsync/crypto";
+import { removeRecoveryKey, setUpRecovery } from "@clipsync/client/recovery";
+import { DecryptError, type VaultKey } from "@clipsync/crypto";
 import type { RecoveryStatus } from "@clipsync/protocol";
 import { RecoveryKeyCard } from "./screens";
 
@@ -81,8 +81,7 @@ export function RecoveryPanel({
         const key = await setUpRecovery(api, { account, passphrase, kdfSalt, vaultKey });
         setShown(key);
       } else {
-        const { authProof } = await openVault(passphrase, kdfSalt);
-        await api.removeRecovery(authProof);
+        await removeRecoveryKey(api, passphrase);
         load();
       }
       setAction(null);
