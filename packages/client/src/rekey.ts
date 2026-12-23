@@ -76,7 +76,8 @@ export class NoSealedKeyError extends Error {
 
 /**
  * Pick up a re-key: fetch this device's sealed copy of the current vault key
- * and add it to the ring. Returns the ring as it was when there is nothing
+ * and add it to the ring, with those of any re-keys missed on the way, which
+ * a "d2." copy can't be opened without. Returns the ring as it was when there is nothing
  * newer. Then vouches for this device's key under the new one, which the
  * device that ran the re-key may not have been able to do.
  */
@@ -87,19 +88,23 @@ export async function refreshVaultRing(
   ring: VaultRing,
   account: string,
 ): Promise<VaultRing> {
-  const { epoch, sealed } = await api.sealedVaultKey();
+  const { epoch, sealed, earlier = [] } = await api.sealedVaultKey();
   if (ring.keys[String(epoch)]) return ring;
   if (!sealed || !keypair) throw new NoSealedKeyError(epoch);
-  let vaultKey: string;
-  try {
-    vaultKey = await openVaultKeyForDevice(keypair, deviceId, epoch, sealed);
-  } catch (err) {
-    // Sealed to a keypair this device no longer has: a browser that lost its
-    // IndexedDB, a config rewritten since. As stranded as having no copy.
-    if (err instanceof DeviceSealError) throw new NoSealedKeyError(epoch);
-    throw err;
+  const missed = earlier.filter((copy) => copy.epoch > ring.current && copy.epoch < epoch);
+  let next = ring;
+  for (const copy of [...missed, { epoch, sealed }]) {
+    try {
+      const previousKey = next.keys[String(copy.epoch - 1)];
+      next = withKey(next, copy.epoch, await openVaultKeyForDevice(keypair, deviceId, copy.epoch, copy.sealed, previousKey));
+    } catch (err) {
+      // Not one this device can open: sealed to a keypair it no longer has (a
+      // browser that lost its IndexedDB, a config rewritten since), or not
+      // from the key it holds. Only the last one has to open.
+      if (!(err instanceof DeviceSealError)) throw err;
+    }
   }
-  const next = withKey(ring, epoch, vaultKey);
+  if (next.current !== epoch) throw new NoSealedKeyError(epoch);
   // Best effort: the key is what matters, and each start registers it again.
   await registerDeviceKey(api, keypair.publicKey, { account, deviceId, ring: next }).catch(() => undefined);
   return next;

@@ -102,3 +102,35 @@ describe("sealing the vault key to a device", () => {
     ).rejects.toBeInstanceOf(DeviceSealError);
   });
 });
+
+describe("a copy sealed from the key it replaces", () => {
+  async function sealed() {
+    const device = await generateDeviceKeypair(false);
+    const [previous, vaultKey] = [generateVaultKey(), generateVaultKey()];
+    const copy = await sealVaultKeyForDevice({ deviceId: DEVICE, publicKey: device.publicKey }, 4, vaultKey, previous);
+    return { device, previous, vaultKey, copy };
+  }
+
+  it("opens for a device that holds that key", async () => {
+    const { device, previous, vaultKey, copy } = await sealed();
+    expect(copy).toMatch(/^d2\./);
+    expect(await openVaultKeyForDevice(device, DEVICE, 4, copy, previous)).toBe(vaultKey);
+  });
+
+  it("does not open with another key, with none, or as the older form", async () => {
+    const { device, previous, copy } = await sealed();
+    const older = copy.replace(/^d2/, "d1");
+    const refused = async (...args: [epoch: number, copy: string, previousKey?: string]) =>
+      expect(openVaultKeyForDevice(device, DEVICE, ...args)).rejects.toBeInstanceOf(DeviceSealError);
+    await refused(4, copy, generateVaultKey());
+    await refused(4, copy);
+    await refused(4, older, previous);
+    await refused(5, copy, previous);
+  });
+
+  it("can still be the older form, which names no earlier key", async () => {
+    const { device, previous, vaultKey } = await sealed();
+    const older = await sealVaultKeyForDevice({ deviceId: DEVICE, publicKey: device.publicKey }, 4, vaultKey);
+    expect(await openVaultKeyForDevice(device, DEVICE, 4, older, previous)).toBe(vaultKey);
+  });
+});
