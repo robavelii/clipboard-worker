@@ -217,6 +217,18 @@ describe("v2 envelopes", () => {
     expect((await post(owner.token, "v9.aXY.Y3Q")).status).toBe(400);
   });
 
+  it("are the only kind taken: a new v1 envelope could not say when it was copied", async () => {
+    const owner = await bootstrap("owner");
+    expect((await post(owner.token, "v1.aXYtaXYtaXYtaXY.Y3Q")).status).toBe(400);
+    // One stored before v2 is still handed out.
+    await env.DB.prepare(
+      `INSERT INTO clips (id, user_id, device_id, type, envelope, content_hash, size, pinned, created_at, expires_at, key_epoch)
+       VALUES ('clip_v1', ?, ?, 'text', 'v1.aXY.Y3Q', 'h', 1, 0, ?, NULL, 0)`,
+    ).bind(owner.userId, owner.deviceId, Date.now()).run();
+    const clip = (await (await api("/api/clips/clip_v1", { token: owner.token })).json()) as Clip;
+    expect(clip.envelope).toBe("v1.aXY.Y3Q");
+  });
+
   it("replace the stored envelope when a copy is bumped", async () => {
     const owner = await bootstrap("owner");
     const phone = await bootstrap("phone");

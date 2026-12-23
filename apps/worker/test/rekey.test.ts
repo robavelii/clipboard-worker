@@ -49,13 +49,13 @@ async function rotate(
   });
 }
 
-async function createClip(token: string, keyEpoch?: number, tag = "x") {
+async function createClip(who: Credentials, keyEpoch?: number, tag = "x") {
   return api("/api/clips", {
     method: "POST",
-    token,
+    token: who.token,
     body: {
       type: "text",
-      envelope: `v1.aXYtaXYtaXYtaXY.${tag}`,
+      envelope: v2Envelope(who.deviceId, "text", tag),
       contentHash: `hash-${tag}-${Math.random()}`,
       size: 1,
       ...(keyEpoch === undefined ? {} : { keyEpoch }),
@@ -187,19 +187,19 @@ describe("POST /api/vault/rotate", () => {
 describe("writing clips across a re-key", () => {
   it("accepts clips without an epoch while the account is on epoch 0", async () => {
     const { owner } = await account();
-    expect((await createClip(owner.token)).status).toBe(200);
+    expect((await createClip(owner)).status).toBe(200);
   });
 
   it("refuses a clip under a retired key, and accepts the new one", async () => {
     const { owner } = await account();
     await rotate(owner.token);
 
-    const stale = await createClip(owner.token, 0, "stale");
+    const stale = await createClip(owner, 0, "stale");
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ error: "stale_epoch" });
-    expect((await createClip(owner.token, undefined, "old-client")).status).toBe(409);
+    expect((await createClip(owner, undefined, "old-client")).status).toBe(409);
 
-    const fresh = await createClip(owner.token, 1, "fresh");
+    const fresh = await createClip(owner, 1, "fresh");
     expect(fresh.status).toBe(200);
     const { clips } = (await (
       await api("/api/clips", { token: owner.token })
@@ -211,14 +211,14 @@ describe("writing clips across a re-key", () => {
 describe("POST /api/clips/reencrypt", () => {
   async function withOldClip() {
     const { owner, phone } = await account();
-    const created = (await (await createClip(owner.token, 0, "old")).json()) as { id: string };
+    const created = (await (await createClip(owner, 0, "old")).json()) as { id: string };
     await rotate(owner.token);
     return { owner, phone, id: created.id };
   }
 
   it("lists clips still under a retired key", async () => {
     const { owner, id } = await withOldClip();
-    await createClip(owner.token, 1, "new");
+    await createClip(owner, 1, "new");
     const { clips } = (await (
       await api("/api/clips?epochBelow=1", { token: owner.token })
     ).json()) as ListClipsResponse;

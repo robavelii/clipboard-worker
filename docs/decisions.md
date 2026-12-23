@@ -619,8 +619,10 @@ envelope. Under v2 that envelope names the first copy's device and time,
 which would contradict the row the bump rewrites, and would read as a
 replay. The new copy's envelope now replaces it.
 
-**v1 is readable, not trusted.** Old clips, and clients not yet updated,
-still produce v1, so a server can replay a v1 clip. Re-encryption writes
+**v1 is readable, not trusted.** At first the agent still applied v1 clips,
+for clients not yet updated. Every release since v0.2.0 writes v2, so that
+allowance is gone: the agent leaves a v1 clip in history, since it can't
+tell when it was copied, and the server refuses new ones. Re-encryption writes
 v2, so `clipsync rekey` upgrades history. For a v1 clip, re-encryption
 vouches for the device and time the server reported, which is the price of
 the upgrade.
