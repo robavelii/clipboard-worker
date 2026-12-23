@@ -108,7 +108,8 @@ passphrase.
 ## Abuse limits
 
 The endpoints anyone can call (first-account bootstrap, pairing, invite claims,
-and link requests) are rate-limited per client address. Pending
+and link requests) are rate-limited per client address, where an IPv6 address
+counts as its whole /64. What a signed-in account writes is limited too. Pending
 link requests are capped per address, not globally, so no one can lock others
 out of linking. Sign-in takes ten attempts an hour for an email address from
 one client address, and a hundred from everywhere, whether or not the email

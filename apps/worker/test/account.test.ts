@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { authHashOf, openVault } from "@clipsync/crypto";
 import type { AccountExport, Credentials, MintSignupInviteResponse } from "@clipsync/protocol";
 import { outbox } from "../src/mail";
+import { purgeExpired } from "../src/purge";
 import { ADMIN_SECRET, api, bootstrap, v2Envelope } from "./helpers";
 
 const PASSPHRASE = `delete test ${crypto.randomUUID()}`;
@@ -130,6 +131,29 @@ describe("deleting an account", () => {
     const code = /\b(\d{6})\b/.exec(mail.text)![1]!;
     expect((await api("/api/account", { method: "DELETE", token: ada.token, body: { emailCode: code } })).status).toBe(200);
     expect((await api("/api/auth/me", { token: ada.token })).status).toBe(401);
+  });
+
+  it("mails at most five codes a day, and the passphrase still works", async () => {
+    const email = `fin-${crypto.randomUUID()}@example.org`;
+    const fin = await account(email);
+    const ask = async () => {
+      // A minute later, so only the daily limit is in the way.
+      await env.DB.prepare("UPDATE deletion_codes SET sent_at = sent_at - 61000").run();
+      return (await api("/api/account/deletion-code", { method: "POST", token: fin.token })).status;
+    };
+    for (let i = 0; i < 5; i++) expect(await ask()).toBe(202);
+    expect(await ask()).toBe(429);
+    expect(outbox.filter((m) => m.to === email)).toHaveLength(5);
+
+    // The purge doesn't start the day over, though the code itself is long dead.
+    await env.DB.prepare("UPDATE deletion_codes SET expires_at = 1").run();
+    await purgeExpired(env, Date.now());
+    expect(await ask()).toBe(429);
+    await env.DB.prepare("UPDATE deletion_codes SET day_start = day_start - 86400000").run();
+    expect(await ask()).toBe(202);
+
+    const { authProof } = await openVault(PASSPHRASE, fin.kdfSalt);
+    expect((await api("/api/account", { method: "DELETE", token: fin.token, body: { authProof } })).status).toBe(200);
   });
 
   it("refuses a mailed code for an account with no address", async () => {

@@ -2245,3 +2245,30 @@ bringing it back is answered with "another account already uses this address".
 Trap: `users.signin_failures` and `users.signin_window` are unused but still
 there. The old Worker runs for a moment after a migration, and dropping them
 would have stopped sign-in for that long.
+
+## 63. What one account may store and ask for
+
+**A plan limits history by letting the oldest go.** `max_clips` and
+`clip_bytes` work as storage does for files (§44): the account's own oldest
+unpinned clips are deleted to make room. Refusing the copy instead would stop
+the clipboard from syncing until someone tidied up.
+
+**Counting is done every 50 copies, not on each.** It reads every clip the
+account has, and D1 bills rows read. An account can be over by 50 clips for a
+while. Running totals kept by triggers would be exact, but a trigger's writes
+show up in `meta.changes`, which the routes read to learn whether their own
+statement did anything.
+
+**Pins are held to the same numbers, apart.** They are never deleted, so the
+next pin is refused. A pinned clip copied again may not come back much bigger,
+for the same reason. Plans without these limits are not counted at all.
+
+**Signed-in writes are limited per account**, 120 a minute for each kind.
+Uploading chunks and re-encrypting history are left out: both come in long runs,
+and files and the clips' own limits bound them already.
+
+**An IPv6 client is counted by its /64**, the smallest network a connection is
+normally given. An IPv4 address written as IPv6 counts as the IPv4 one.
+
+**Deletion codes: five a day.** Each allows five guesses. The passphrase
+confirms a deletion too, so running out never leaves the owner without a way.

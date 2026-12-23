@@ -21,6 +21,7 @@ import {
   type CreateBlobResponse,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
+import { accountLimit } from "../limits";
 import { newId } from "../ids";
 import { chunkKey, deleteBlobs, reserveBlob, spend, usage } from "../r2";
 
@@ -76,7 +77,7 @@ export const blobRoutes = new Hono<AppEnv>()
    * size, so the budget holds before a byte is uploaded; the oldest unpinned
    * files make way if they must.
    */
-  .post("/", async (c) => {
+  .post("/", accountLimit("blob"), async (c) => {
     const body = await c.req.json<Partial<CreateBlobRequest>>().catch(() => ({}) as Partial<CreateBlobRequest>);
     const chunks = body.chunks;
     const bytes = body.bytes;

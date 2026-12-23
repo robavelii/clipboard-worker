@@ -33,6 +33,9 @@ import { requireEmail, sixDigits } from "./signup";
 
 const CODE_TTL_MS = 15 * 60 * 1000;
 const CODE_ATTEMPTS = 5;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Each allows CODE_ATTEMPTS guesses, so this is what limits guessing. */
+const DELETION_CODES_A_DAY = 5;
 const RESEND_AFTER_MS = 60 * 1000;
 
 /**
@@ -162,12 +165,21 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const code = sixDigits();
     const now = Date.now();
     const stored = await c.env.DB.prepare(
-      `INSERT INTO deletion_codes (user_id, code_hash, sent_at, expires_at, attempts) VALUES (?1, ?2, ?3, ?4, 0)
-       ON CONFLICT(user_id) DO UPDATE SET code_hash = ?2, sent_at = ?3, expires_at = ?4, attempts = 0
-        WHERE deletion_codes.sent_at < ?5`,
+      `INSERT INTO deletion_codes (user_id, code_hash, sent_at, expires_at, attempts, day_start, sent_today)
+       VALUES (?1, ?2, ?3, ?4, 0, ?3, 1)
+       ON CONFLICT(user_id) DO UPDATE SET code_hash = ?2, sent_at = ?3, expires_at = ?4, attempts = 0,
+              sent_today = CASE WHEN day_start > ?6 THEN sent_today + 1 ELSE 1 END,
+              day_start = CASE WHEN day_start > ?6 THEN day_start ELSE ?3 END
+        WHERE sent_at < ?5 AND (day_start <= ?6 OR sent_today < ?7)`,
     )
-      .bind(userId, await sha256(code), now, now + CODE_TTL_MS, now - RESEND_AFTER_MS)
+      .bind(userId, await sha256(code), now, now + CODE_TTL_MS, now - RESEND_AFTER_MS, now - DAY_MS, DELETION_CODES_A_DAY)
       .run();
+    if (!stored.meta.changes) {
+      const spent = await c.env.DB.prepare("SELECT 1 FROM deletion_codes WHERE user_id = ? AND day_start > ? AND sent_today >= ?")
+        .bind(userId, now - DAY_MS, DELETION_CODES_A_DAY)
+        .first();
+      if (spent) throw new HTTPException(429, { message: "no more codes today -- confirm with the passphrase instead, or try again tomorrow" });
+    }
     if (stored.meta.changes) {
       await c.env.MAILER.send({
         to: user.email,

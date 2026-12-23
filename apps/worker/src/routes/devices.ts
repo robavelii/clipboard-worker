@@ -11,7 +11,7 @@ import type {
   SetDeviceKeyRequest,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
-import { rateLimit } from "../limits";
+import { accountLimit, rateLimit } from "../limits";
 import { getUserById, KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, toDevice, type DeviceRow } from "../db";
 import { newPairCode, normalisePairCode, sha256 } from "../ids";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
@@ -21,7 +21,7 @@ const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
 export const deviceRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
 
   /** Mint a single-use pairing code from an already-trusted device. */
-  .post("/pair-code", requireDevice, async (c) => {
+  .post("/pair-code", requireDevice, accountLimit("pair-code"), async (c) => {
     const code = newPairCode();
     const expiresAt = Date.now() + PAIR_CODE_TTL_MS;
 

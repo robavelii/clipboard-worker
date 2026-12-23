@@ -41,6 +41,8 @@ its own inside the server's budgets. A plan can limit:
 | How long unpinned images and files are kept | `file_ttl_days` (default 7) |
 | Whether files other than images sync | `files` |
 | Pinned clips at once | `max_pins` |
+| Clips kept, not counting pins | `max_clips` |
+| Bytes of clip text kept, encrypted, not counting pins | `clip_bytes` |
 | Bytes of files held | `storage_bytes` |
 | Uploads and downloads a month | `class_a`, `class_b` |
 
@@ -58,6 +60,14 @@ join until one is removed.
 
 **Settings → Plan** in the web app shows yours, with how much of each you have
 used this month. `clipsync status` shows the server's budgets.
+
+Past `max_clips` or `clip_bytes`, an account's own oldest unpinned clips are
+deleted. They are counted every 50 copies, so there can be a few more for a
+while. Pinned clips stay, but have to fit the same two numbers on their own:
+past them, a new pin is refused. On `free` they start at 5,000 clips and 25 MB.
+
+An account can write 120 clips a minute, from all its devices together. Past
+that the server answers 429, and the agent tries again by itself.
 
 When an account is at its storage limit, its own oldest unpinned files are
 deleted to make room for a new one. One account's upload never removes another

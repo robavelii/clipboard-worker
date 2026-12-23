@@ -19,11 +19,15 @@ export interface Plan {
   classB: number | null;
   /** Clips that may be pinned at once; null: no cap. */
   maxPins: number | null;
+  /** Unpinned clips kept, and the bytes of their envelopes; past either the oldest go. Pins are held to both, on their own. */
+  maxClips: number | null;
+  clipBytes: number | null;
 }
 
 /** The plan columns, for a query that joins `users u` to `plans p`. */
 export const PLAN_COLUMNS = `u.plan AS plan_name, p.name AS plan_found, p.max_devices, p.text_ttl_days,
-  p.file_ttl_days, p.files, p.storage_bytes, p.class_a, p.class_b, p.max_pins`;
+  p.file_ttl_days, p.files, p.storage_bytes, p.class_a, p.class_b, p.max_pins,
+  p.max_clips, p.clip_bytes`;
 
 export interface PlanRow {
   plan_name: string;
@@ -36,6 +40,8 @@ export interface PlanRow {
   class_a: number | null;
   class_b: number | null;
   max_pins: number | null;
+  max_clips: number | null;
+  clip_bytes: number | null;
 }
 
 /**
@@ -56,5 +62,7 @@ export function planFromRow(row: PlanRow): Plan {
     classA: row.class_a,
     classB: row.class_b,
     maxPins: row.max_pins,
+    maxClips: row.max_clips,
+    clipBytes: row.clip_bytes,
   };
 }
