@@ -37,6 +37,17 @@ export function assertDeviceName(value: unknown): string {
   return name;
 }
 
+/** SQL: whether the plan of the account bound as ?2 has room for one more device. */
+export const ROOM_FOR_DEVICE = `(
+  (SELECT p.max_devices FROM users u JOIN plans p ON p.name = u.plan WHERE u.id = ?2) IS NULL
+  OR (SELECT COUNT(*) FROM devices WHERE user_id = ?2 AND revoked_at IS NULL)
+     < (SELECT p.max_devices FROM users u JOIN plans p ON p.name = u.plan WHERE u.id = ?2))`;
+
+export const noRoom = () =>
+  new HTTPException(403, {
+    message: "this account's plan has no room for another device -- revoke one first (clipsync devices --revoke)",
+  });
+
 /** Issue a device row plus its one-time token. */
 export async function createDevice(
   db: D1Database,
@@ -51,18 +62,11 @@ export async function createDevice(
   const inserted = await db
     .prepare(
       `INSERT INTO devices (id, user_id, name, platform, token_hash, created_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6
-        WHERE (SELECT p.max_devices FROM users u JOIN plans p ON p.name = u.plan WHERE u.id = ?2) IS NULL
-           OR (SELECT COUNT(*) FROM devices WHERE user_id = ?2 AND revoked_at IS NULL)
-              < (SELECT p.max_devices FROM users u JOIN plans p ON p.name = u.plan WHERE u.id = ?2)`,
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE ${ROOM_FOR_DEVICE}`,
     )
     .bind(deviceId, userId, name, platform, await sha256(token), Date.now())
     .run();
-  if (!inserted.meta.changes) {
-    throw new HTTPException(403, {
-      message: "this account's plan has no room for another device -- revoke one first (clipsync devices --revoke)",
-    });
-  }
+  if (!inserted.meta.changes) throw noRoom();
   return { deviceId, token };
 }
 

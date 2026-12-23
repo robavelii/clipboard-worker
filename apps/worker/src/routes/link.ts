@@ -8,8 +8,8 @@
  * Three actors, so three endpoints plus a claim:
  *   request  -- joining device publishes its ephemeral public key
  *   get      -- approving device reads it back to show a fingerprint
- *   approve  -- approving device returns a sealed secret and enrols the device
- *   claim    -- joining device collects the result exactly once
+ *   approve  -- approving device returns a sealed secret
+ *   claim    -- joining device collects it, exactly once, and is enrolled
  */
 
 import { Hono } from "hono";
@@ -23,10 +23,10 @@ import type {
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
 import { clientAddress, rateLimit } from "../limits";
-import { getUserOfDevice } from "../db";
+import type { UserRow } from "../db";
 import { newId, newToken, sha256 } from "../ids";
 import { expireLinkRequests } from "../purge";
-import { assertDeviceName, assertPlatform, createDevice } from "./auth";
+import { assertDeviceName, assertPlatform, createDevice, noRoom, ROOM_FOR_DEVICE } from "./auth";
 
 const LINK_TTL_MS = 10 * 60 * 1000;
 
@@ -51,8 +51,8 @@ interface LinkRow {
   approved_at: number | null;
   approver_public_key: string | null;
   wrapped_secret: string | null;
-  device_id: string | null;
-  device_token: string | null;
+  approved_by: string | null;
+  approved_epoch: number | null;
 }
 
 function assertPublicKey(value: unknown): string {
@@ -80,7 +80,7 @@ export const linkRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const platform = assertPlatform(body.platform);
     const now = Date.now();
 
-    await c.env.DB.batch(expireLinkRequests(c.env.DB, now));
+    await expireLinkRequests(c.env.DB, now).run();
 
     // Hashed: the address is only ever compared, never needed back.
     const requester = await sha256(clientAddress(c.req) ?? "local");
@@ -158,7 +158,10 @@ export const linkRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     });
   })
 
-  /** Approving device: enrol the device and hand back the sealed secret. */
+  /**
+   * Approving device: hand back the sealed secret. The device itself is made
+   * when it collects (decisions §61), so nothing here works as a token.
+   */
   .post("/:id/approve", requireDevice, async (c) => {
     const body = await c.req.json<LinkApproveRequest>().catch(() => null);
     if (
@@ -170,50 +173,39 @@ export const linkRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     }
     const approverPublicKey = assertPublicKey(body.approverPublicKey);
 
-    // Claim the request before enrolling anything, so two approvals cannot
-    // both mint a device.
-    const claimed = await c.env.DB.prepare(
-      `UPDATE link_requests SET approved_at = ?
-        WHERE id = ? AND approved_at IS NULL AND expires_at > ?
-        RETURNING device_name, platform`,
+    // One statement, so of two approvals one lands. A plan with no room leaves
+    // the request as it was, to approve again once there is some.
+    const { deviceId, userId } = c.var.device;
+    const now = Date.now();
+    const approved = await c.env.DB.prepare(
+      `UPDATE link_requests
+          SET approved_at = ?1, approver_public_key = ?3, wrapped_secret = ?4, approved_by = ?5,
+              approved_epoch = (SELECT key_epoch FROM users WHERE id = ?2)
+        WHERE id = ?6 AND approved_at IS NULL AND expires_at > ?1 AND ${ROOM_FOR_DEVICE}
+        RETURNING device_name`,
     )
-      .bind(Date.now(), c.req.param("id"), Date.now())
-      .first<{ device_name: string; platform: string }>();
+      .bind(now, userId, approverPublicKey, body.wrappedSecret, deviceId, c.req.param("id"))
+      .first<{ device_name: string }>();
 
-    if (!claimed) {
+    if (!approved) {
+      const waiting = await c.env.DB.prepare(
+        "SELECT 1 FROM link_requests WHERE id = ? AND approved_at IS NULL AND expires_at > ?",
+      )
+        .bind(c.req.param("id"), now)
+        .first();
+      if (waiting) throw noRoom();
       throw new HTTPException(404, {
         message: "link request not found, expired or already approved",
       });
     }
 
-    const { deviceId, token } = await createDevice(
-      c.env.DB,
-      c.var.device.userId,
-      claimed.device_name,
-      assertPlatform(claimed.platform),
-    );
-
-    await c.env.DB.prepare(
-      `UPDATE link_requests
-          SET approver_public_key = ?, wrapped_secret = ?, device_id = ?, device_token = ?
-        WHERE id = ?`,
-    )
-      .bind(
-        approverPublicKey,
-        body.wrappedSecret,
-        deviceId,
-        token,
-        c.req.param("id"),
-      )
-      .run();
-
-    return c.json({ ok: true, deviceId, deviceName: claimed.device_name });
+    return c.json({ ok: true, deviceName: approved.device_name });
   })
 
   /**
-   * Joining device: collect the result. Unauthenticated by necessity -- the
-   * device has no token yet -- so the pickup token is the credential, and the
-   * read deletes the row.
+   * Joining device: collect the result and be enrolled. Unauthenticated by
+   * necessity -- the device has no token yet -- so the pickup token is the
+   * credential, and the read deletes the row.
    */
   .post("/:id/claim", async (c) => {
     const body = await c.req
@@ -229,10 +221,10 @@ export const linkRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const now = Date.now();
 
     // Single use: the delete is the claim, so two racing claims cannot both
-    // walk away with the token.
+    // enrol a device.
     const row = await c.env.DB.prepare(
       `DELETE FROM link_requests
-        WHERE id = ? AND pickup_hash = ? AND expires_at > ? AND device_token IS NOT NULL
+        WHERE id = ? AND pickup_hash = ? AND expires_at > ? AND approved_at IS NOT NULL
         RETURNING *`,
     )
       .bind(id, pickupHash, now)
@@ -250,9 +242,21 @@ export const linkRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       });
     }
 
-    // The approving device enrolled this one into its own account.
-    const user = await getUserOfDevice(c.env.DB, row.device_id!);
-    if (!user) throw new HTTPException(500, { message: "account missing" });
+    // Until now no list showed this device, so revoking the approver or
+    // re-keying could not have dealt with it. Either one voids the approval.
+    const user = await c.env.DB.prepare(
+      `SELECT u.* FROM devices d JOIN users u ON u.id = d.user_id
+        WHERE d.id = ? AND d.revoked_at IS NULL AND u.key_epoch = ?`,
+    )
+      .bind(row.approved_by, row.approved_epoch)
+      .first<UserRow>();
+    if (!user) {
+      throw new HTTPException(409, {
+        message:
+          "that approval no longer stands: the device that gave it was signed out, or the vault was re-keyed -- start a new link",
+      });
+    }
+    const { deviceId, token } = await createDevice(c.env.DB, user.id, row.device_name, assertPlatform(row.platform));
 
     return c.json<LinkClaimResponse>({
       status: "approved",
@@ -260,8 +264,8 @@ export const linkRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       wrappedSecret: row.wrapped_secret!,
       credentials: {
         userId: user.id,
-        deviceId: row.device_id!,
-        token: row.device_token!,
+        deviceId,
+        token,
         kdfSalt: user.kdf_salt,
         wrappedVaultKey: user.wrapped_vault_key,
         keyEpoch: user.key_epoch,

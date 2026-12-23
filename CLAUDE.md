@@ -115,7 +115,7 @@ device key (P-256) <--ECDH-- re-key seals each new vault key to it ("d1.", crypt
 | --- | --- | --- |
 | `bootstrap` | first device, `ADMIN_SECRET` | passphrase typed |
 | pair code `PAIR-XXXX-XXXX` | trusted device mints, 10 min, single use | passphrase typed |
-| link (`crypto/link.ts`) | *joining* device shows QR with its ECDH pubkey; and a one-time secret; approver checks the 12-digit fingerprint | vault key sealed via ECDH P-256; both pubkeys bound into the HKDF info, the secret its salt (`l2.`, decisions §57). A joiner opens only `l2.`; `l1.` is still sealed for links without a secret |
+| link (`crypto/link.ts`) | *joining* device shows QR with its ECDH pubkey; and a one-time secret; approver checks the 12-digit fingerprint | vault key sealed via ECDH P-256; both pubkeys bound into the HKDF info, the secret its salt (`l2.`, decisions §57). A joiner opens only `l2.`; `l1.` is still sealed for links without a secret. The device and its token are made on collection, and revoking the approver or a re-key voids an approval (§61) |
 | invite (`crypto/invite.ts`) | *trusted* device shows QR carrying secret S (URL fragment); phone scans | vault key sealed under HKDF(S); server keeps SHA-256(S) |
 
 Secrets always travel in URL **fragments** (`/link#…`, `/join#…`), which browsers never send to the server.
