@@ -68,7 +68,8 @@ take `--url`, the server's address.
 | `clipsync passphrase --reset` | forgot it: reset with the server's admin secret, from this device |
 | `clipsync recovery [new\|off]` | show, make or replace, or remove the recovery key |
 | `clipsync recover --url <url> [--revoke-others]` | forgot the passphrase: reset it with the recovery key |
-| `clipsync rekey [--finish]` | move every device to a new vault key; `--finish` resumes |
+| `clipsync rekey [--yes]` | show who gets a new vault key, ask, then move to it; `--yes` skips the question |
+| `clipsync rekey --finish` | resume re-encryption that was interrupted |
 
 ## Account
 

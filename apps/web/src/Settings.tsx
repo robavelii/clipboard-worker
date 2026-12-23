@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ApiClient } from "@clipsync/client";
 import { deleteAccountWithPassphrase, setAccountEmail } from "@clipsync/client/account";
-import { rekeyVault } from "@clipsync/client/rekey";
+import { rekeyRecipients, rekeyVault } from "@clipsync/client/rekey";
 import { currentKey, readClip, ringKeysFrom, type VaultRing } from "@clipsync/client/ring";
 import { changePassphrase } from "@clipsync/client/vault";
 import { DecryptError } from "@clipsync/crypto";
@@ -391,13 +391,30 @@ function Rekey({
 }) {
   const [open, setOpen] = useState(openAtFirst);
   const [passphrase, setPassphrase] = useState("");
+  // The key goes to exactly the devices listed here (decisions §58).
+  const [devices, setDevices] = useState<Device[] | null>(null);
   const [phase, setPhase] = useState<"idle" | "rotating" | "moving">("idle");
   const [moved, setMoved] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ reencrypted: number; unreadable: number; unsealed: string[] } | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    setDevices(null);
+    api.devices().then(
+      (r) => current && setDevices(r.devices),
+      (err) => current && setError(message(err)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [api, open]);
+  const recipients = devices && rekeyRecipients(devices);
+
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (!devices) return;
     setPhase("rotating");
     setError(null);
     try {
@@ -406,6 +423,7 @@ function Rekey({
         { account: creds.userId, kdfSalt: creds.kdfSalt, ring },
         passphrase,
         {
+          devices,
           onRotated: (next) => {
             cacheRing(next);
             onRing(next);
@@ -437,7 +455,7 @@ function Rekey({
           </p>
           {result.unsealed.length > 0 && (
             <p>
-              These devices had no device key and must be enrolled again: {result.unsealed.join(", ")}.
+              These devices did not get the new key and must be added again: {result.unsealed.join(", ")}.
             </p>
           )}
         </div>
@@ -449,11 +467,23 @@ function Rekey({
       ) : (
         <form className="form" onSubmit={(e) => void submit(e)}>
           {reason && <p className="muted">After revoking {reason}.</p>}
+          {recipients && (
+            <>
+              <p>These devices get the new key. If there is one you don’t recognize, cancel and revoke it first.</p>
+              <RecipientList devices={recipients.receive} self={creds.deviceId} />
+              {recipients.left.length > 0 && (
+                <>
+                  <p>These can’t get it, and must be added again:</p>
+                  <RecipientList devices={recipients.left} self={creds.deviceId} />
+                </>
+              )}
+            </>
+          )}
           <Passphrase id="rekey-pp" label="Passphrase" value={passphrase} onChange={setPassphrase} autoFocus />
           {error && <p className="error">{error}</p>}
           {phase === "moving" && <p className="muted">New key in place. Moving history… {moved} so far. Keep this tab open; if it is interrupted, <code>clipsync rekey --finish</code> resumes it.</p>}
           <div className="row">
-            <button type="submit" className="primary" disabled={phase !== "idle"}>
+            <button type="submit" className="primary" disabled={phase !== "idle" || !devices}>
               {phase === "idle" ? "Re-key now" : phase === "rotating" ? "Rotating…" : "Moving history…"}
             </button>
             {phase === "idle" && (
@@ -465,6 +495,25 @@ function Rekey({
         </form>
       )}
     </Group>
+  );
+}
+
+function RecipientList({ devices, self }: { devices: Device[]; self: string }) {
+  return (
+    <ul className="list">
+      {devices.map((device) => (
+        <li key={device.id} className="item">
+          <div className="grow device-cols">
+            <strong>
+              {device.name} {device.id === self && <span className="tag">This browser</span>}
+            </strong>
+            <span className="cell">{PLATFORM[device.platform] ?? device.platform}</span>
+            <span className="cell measured">{device.lastSeen ? `Seen ${ago(device.lastSeen)}` : "Never seen"}</span>
+            <span className="cell measured">Added {new Date(device.createdAt).toLocaleDateString()}</span>
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 }
 

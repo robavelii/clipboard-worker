@@ -180,7 +180,26 @@ export async function reencryptHistory(
   return { reencrypted, unreadable: unreadable.size };
 }
 
+/** A device a re-key can seal to: one that has registered a public key. */
+type KeyedDevice = Device & { publicKey: string };
+
+/**
+ * Who a re-key would give the new vault key to, for a person to look over
+ * first, and who would have to be added again.
+ */
+export function rekeyRecipients(devices: Device[]): { receive: KeyedDevice[]; left: Device[] } {
+  return {
+    receive: devices.filter((d): d is KeyedDevice => Boolean(d.publicKey)),
+    left: devices.filter((d) => !d.publicKey),
+  };
+}
+
 export interface RekeyOptions {
+  /**
+   * The devices the person was shown and agreed to (decisions §58). The new
+   * key goes to these and no others, whatever the server lists by then.
+   */
+  devices: Device[];
   /**
    * The rotation has landed and the ring now holds the new key. Store it
    * here: re-encryption can take a while, and a device that loses the new
@@ -201,15 +220,15 @@ export interface RekeyResult extends ReencryptResult {
  * Move the account to a fresh vault key, then re-encrypt history under it.
  *
  * Needs the passphrase: the new key is wrapped under it, and the server
- * accepts the rotation only with its proof. Every active device that has
- * registered a public key gets the new key sealed to it; one that has not is
- * reported back, and a revoked one is never offered any.
+ * accepts the rotation only with its proof. Every device the person agreed to
+ * gets the new key sealed to it, if it is still active and still has the
+ * public key it had then. The other active ones are reported back.
  */
 export async function rekeyVault(
   api: ApiClient,
   { account, kdfSalt, ring }: VaultContext,
   passphrase: string,
-  { onRotated, onProgress }: RekeyOptions = {},
+  { devices: agreed, onRotated, onProgress }: RekeyOptions,
 ): Promise<RekeyResult> {
   const { wrappedVaultKey, keyEpoch } = await api.vaultKey();
   if (!wrappedVaultKey) {
@@ -241,9 +260,10 @@ export async function rekeyVault(
     (await verifyKeyVoucher(currentKey(ring), key, voucher))
       ? { voucher: await vouchForKey(newKey, { ...key, epoch: toEpoch }) }
       : {};
+  const agreedKeys = new Map(agreed.map((d) => [d.id, d.publicKey]));
   const sealedKeys = await Promise.all(
-    devices
-      .filter((d): d is Device & { publicKey: string } => Boolean(d.publicKey))
+    rekeyRecipients(devices)
+      .receive.filter((d) => agreedKeys.get(d.id) === d.publicKey)
       .map(async (d) => ({
         deviceId: d.id,
         sealed: await sealVaultKeyForDevice(

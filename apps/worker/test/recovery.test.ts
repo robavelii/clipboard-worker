@@ -164,7 +164,7 @@ describe("the recovery key", () => {
     expect(old).toMatchObject({ status: 400, message: expect.stringMatching(/recovery key/) });
     expect((await status(credentials.token)).keyEpoch).toBe(0);
 
-    const rekeyed = await rekeyVault(client, { account: credentials.userId, kdfSalt: credentials.kdfSalt, ring: ringOf(vaultKey) }, pass);
+    const rekeyed = await rekeyVault(client, { account: credentials.userId, kdfSalt: credentials.kdfSalt, ring: ringOf(vaultKey) }, pass, await client.devices());
     expect(rekeyed.epoch).toBe(1);
     expect(await status(credentials.token)).toMatchObject({ epoch: 1, keyEpoch: 1 });
 
