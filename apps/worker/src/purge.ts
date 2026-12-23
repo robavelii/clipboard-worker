@@ -18,6 +18,12 @@ export function expireLinkRequests(db: D1Database, now: number): D1PreparedState
   return db.prepare("DELETE FROM link_requests WHERE expires_at < ?").bind(now);
 }
 
+/**
+ * Codes and tickets that are good for minutes, or days for a signup invite.
+ * Two of them hold an email address, which has no reason to outlive its code.
+ */
+const CODE_TABLES = ["email_codes", "email_changes", "deletion_codes", "signup_invites", "pair_codes", "sync_tickets"];
+
 export interface PurgeResult {
   clips: number;
   blobs: number;
@@ -40,6 +46,7 @@ export async function purgeExpired(env: Env, now: number): Promise<PurgeResult> 
     expireLinkRequests(env.DB, now),
     env.DB.prepare("DELETE FROM invites WHERE expires_at < ?").bind(now),
     env.DB.prepare("DELETE FROM signin_attempts WHERE window_start < ?").bind(now - SIGNIN_WINDOW_MS),
+    ...CODE_TABLES.map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE expires_at < ?`).bind(now)),
   ]);
 
   const deleted = (clips?.results ?? []) as { id: string; user_id: string }[];
