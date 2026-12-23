@@ -78,6 +78,21 @@ export function rateLimit(limiter: LimiterName, scope: string) {
 }
 
 /**
+ * For every signed-in request that says whether a passphrase is right. They
+ * share one budget, so a stolen token can't move from one to the next. It is
+ * kept per account and address, so others behind the same address keep
+ * theirs and the owner elsewhere isn't kept out. Goes after requireDevice.
+ */
+export const passphraseLimit = createMiddleware<{ Bindings: Env; Variables: AuthVars }>(async (c, next) => {
+  const address = clientAddress(c.req);
+  if (address) {
+    const { success } = await c.env.UNAUTH_LIMIT.limit({ key: `passphrase:${c.var.device.userId}:${address}` });
+    if (!success) throw new HTTPException(429, { message: "too many tries with the passphrase -- try again in a minute" });
+  }
+  await next();
+});
+
+/**
  * Refuse with 429 once an account writes more than its budget for `scope`,
  * from all its devices together. Goes after requireDevice.
  */

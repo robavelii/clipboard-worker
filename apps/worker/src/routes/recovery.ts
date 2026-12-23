@@ -34,7 +34,7 @@ import type { AuthVars } from "../auth";
 import { KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, type UserRow, WRAPPED_KEY_PATTERN } from "../db";
 import { forgetSignIns } from "../signin-attempts";
 import { sha256, timingSafeEqual } from "../ids";
-import { rateLimit } from "../limits";
+import { passphraseLimit, rateLimit } from "../limits";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
 import { requireEmail } from "./signup";
 
@@ -91,7 +91,7 @@ export const accountRecoveryRoutes = new Hono<{ Bindings: Env; Variables: AuthVa
   })
 
   /** Set or replace it, with the passphrase's proof, for the current vault key. */
-  .put("/", async (c) => {
+  .put("/", passphraseLimit, async (c) => {
     const body = await c.req.json<Partial<SetRecoveryRequest>>().catch(() => ({}) as Partial<SetRecoveryRequest>);
     if (typeof body.authProof !== "string" || !body.authProof) {
       throw new HTTPException(403, { message: "setting a recovery key requires the passphrase" });
@@ -131,7 +131,7 @@ export const accountRecoveryRoutes = new Hono<{ Bindings: Env; Variables: AuthVa
   })
 
   /** Remove it, with the passphrase's proof. */
-  .delete("/", async (c) => {
+  .delete("/", passphraseLimit, async (c) => {
     const body = await c.req.json<{ authProof?: unknown }>().catch(() => ({}) as { authProof?: unknown });
     if (typeof body.authProof !== "string" || !body.authProof) {
       throw new HTTPException(403, { message: "removing the recovery key requires the passphrase" });

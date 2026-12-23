@@ -28,7 +28,7 @@ import { forgetSignIns } from "../signin-attempts";
 import { sha256, timingSafeEqual } from "../ids";
 import { deleteBlobs } from "../r2";
 import { accountRecoveryRoutes } from "./recovery";
-import { rateLimit } from "../limits";
+import { passphraseLimit, rateLimit } from "../limits";
 import { requireEmail, sixDigits } from "./signup";
 
 const CODE_TTL_MS = 15 * 60 * 1000;
@@ -197,7 +197,7 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
   })
 
   /** Delete this account, given the passphrase's proof or the mailed code. */
-  .delete("/", async (c) => {
+  .delete("/", passphraseLimit, async (c) => {
     const userId = c.var.device.userId;
     const body = await c.req.json<DeleteAccountRequest>().catch(() => ({}) as DeleteAccountRequest);
 
@@ -266,7 +266,7 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
    * proof. Both, because the address can confirm a deletion on its own, so
    * a stolen device token must not be able to point it elsewhere.
    */
-  .put("/email", async (c) => {
+  .put("/email", passphraseLimit, async (c) => {
     const body = await c.req.json<SetEmailRequest>().catch(() => null);
     if (!body || typeof body.authProof !== "string" || typeof body.code !== "string") {
       throw new HTTPException(400, { message: "the address, the code from the email and the passphrase's proof are required" });

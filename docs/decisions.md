@@ -2242,6 +2242,11 @@ chosen by the admin, and the invite isn't used up by the mistake. Changing an
 account's address works the same way: the code goes out either way, and only
 bringing it back is answered with "another account already uses this address".
 
+**A signed-in device's tries are limited too**, ten a minute for an account from
+one client address, shared by every request that checks the passphrase. Not
+counted across all addresses: whoever had a stolen token could then keep the
+owner from changing the passphrase.
+
 Trap: `users.signin_failures` and `users.signin_window` are unused but still
 there. The old Worker runs for a moment after a migration, and dropping them
 would have stopped sign-in for that long.

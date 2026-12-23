@@ -29,6 +29,7 @@ import {
   type VaultKeyResponse,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
+import { passphraseLimit } from "../limits";
 import { getUserById, KEY_VOUCHER_PATTERN, WRAPPED_KEY_PATTERN } from "../db";
 import { sha256 } from "../ids";
 
@@ -110,7 +111,7 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
    * the proof, and every other statement guarded on the bump having happened.
    * So a wrong proof or a lost race writes nothing at all.
    */
-  .post("/rotate", async (c) => {
+  .post("/rotate", passphraseLimit, async (c) => {
     const body = await c.req
       .json<Partial<RotateVaultRequest>>()
       .catch(() => ({}) as Partial<RotateVaultRequest>);
@@ -278,7 +279,7 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
    * passphrase's proof. Both are single conditional UPDATEs, so a wrong proof
    * and a lost race look the same: nothing written.
    */
-  .put("/key", async (c) => {
+  .put("/key", passphraseLimit, async (c) => {
     const body = await c.req
       .json<Partial<PutVaultKeyRequest>>()
       .catch(() => ({}) as Partial<PutVaultKeyRequest>);
@@ -348,7 +349,7 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
    * different hash already registered is how the owner learns someone beat
    * them to it.
    */
-  .post("/auth", async (c) => {
+  .post("/auth", passphraseLimit, async (c) => {
     const body = await c.req
       .json<Partial<ClaimVaultAuthRequest>>()
       .catch(() => ({}) as Partial<ClaimVaultAuthRequest>);
