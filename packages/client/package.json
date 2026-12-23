@@ -13,7 +13,8 @@
     "./files": "./src/files.ts",
     "./account": "./src/account.ts",
     "./recovery": "./src/recovery.ts",
-    "./live": "./src/live.ts"
+    "./live": "./src/live.ts",
+    "./clock": "./src/clock.ts"
   },
   "dependencies": {
     "@clipsync/protocol": "*",

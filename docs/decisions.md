@@ -2377,3 +2377,27 @@ has to be shared out between the two, or it gives the others away.
 A server can still tell a client "PBKDF2" for an account that uses Argon2id and
 be sent a proof that is easier to guess from. That is no worse than before, and
 the wrapped key doesn't open with it, so the person sees the sign-in fail.
+
+## 67. A wrong clock is reported, never corrected
+
+Clips carry the copying device's own time, and a device ignores one more than
+ten minutes old, so that a server can't pass an old clip off as a new copy. A
+device whose clock was slower than that sent clips every other device ignored,
+and the only sign was a line in *their* logs. One with a fast clock ignored
+everybody else's.
+
+Each client now compares its clock with the `Date` header on the server's
+answers, and says so when it is more than five minutes out: two clocks can each
+be that wrong and still be within the ten. The agent logs it, `clipsync status`
+prints it, and the web app and tray show it. The web app mentions only a slow
+clock, because its history ignores nothing.
+
+**The clock isn't corrected from the server's.** That would be easy, and would
+hand the server the check it is there to be held to: by moving a device's idea
+of now, it could make last week's clip new again. The server can cause a false
+warning, and nothing else.
+
+The header was written at some moment between the question and the answer, so
+only a time outside those two counts. A slow answer, or a laptop that slept
+half way through one, is not a wrong clock. It needs nothing new from the
+server, so it works against one that hasn't been updated.

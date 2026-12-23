@@ -26,6 +26,11 @@ clipsync watch        # does this machine report clipboard changes, or does it p
   changes. If it polls, a copy takes up to a second or so. That's expected on
   GNOME under Wayland without XWayland.
 
+- **The clock is wrong.** Devices ignore a copy more than ten minutes old, going
+  by the time on the device it was copied on. If a clock is more than five
+  minutes out, `clipsync status`, the agent's log, the web app and the tray say
+  so. Set the date and time to update automatically.
+
 ## The service stopped and won't restart
 
 It exited with 78: the device was revoked, the account was re-keyed without a

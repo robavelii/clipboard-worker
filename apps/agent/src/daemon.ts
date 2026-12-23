@@ -44,6 +44,7 @@ import {
   type DeviceKeypair,
 } from "@clipsync/crypto";
 import { downloadFile, uploadFile } from "@clipsync/client/files";
+import { clockWarning } from "@clipsync/client/clock";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
 import { stayConnected } from "@clipsync/client/live";
 import { NoSealedKeyError } from "@clipsync/client/rekey";
@@ -238,6 +239,7 @@ export class Daemon {
   private localChangedAt = 0;
   /** Whether a socket has been ready before: the next ready is a reconnect. */
   private connectedBefore = false;
+  private clockIsWrong = false;
 
   /** Whether images sync through the clipboard (CLIPSYNC_IMAGES=off stops it). */
   private readonly images: boolean;
@@ -773,7 +775,7 @@ export class Daemon {
     }
     if (Date.now() - opened.copiedAt > REPLAY_WINDOW_MS) {
       const minutes = Math.round((Date.now() - opened.copiedAt) / 60_000);
-      log(`ignored a clip from ${from} copied ${minutes} min ago -- too old to be a new copy`);
+      log(`ignored a clip from ${from} copied ${minutes} min ago -- too old to be a new copy, unless that device's clock or this one's is wrong`);
       return null;
     }
     return opened;
@@ -932,11 +934,21 @@ export class Daemon {
     }
   }
 
+  /** Say so when this clock is wrong enough to stop sync, once until it changes. */
+  private checkClock(): void {
+    if (this.api.clockOffsetMs === null) return;
+    const warning = clockWarning(this.api.clockOffsetMs);
+    if (Boolean(warning) === this.clockIsWrong) return;
+    this.clockIsWrong = Boolean(warning);
+    log(warning ?? "this device's clock is right again");
+  }
+
   private handleMessage(msg: ServerMessage): void {
     switch (msg.type) {
       case "ready":
         if (this.connectedBefore) void this.catchUp();
         this.connectedBefore = true;
+        this.checkClock();
         log(
           msg.connected.length
             ? `connected — also online: ${msg.connected.join(", ")}`
