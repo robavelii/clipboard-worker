@@ -132,6 +132,7 @@ export const inviteRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         deviceId,
         token,
         kdfSalt: user.kdf_salt,
+        kdf: user.kdf,
         wrappedVaultKey: user.wrapped_vault_key,
         keyEpoch: user.key_epoch,
       },

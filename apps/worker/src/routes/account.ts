@@ -24,7 +24,7 @@ import {
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
 import { forStorage, openUser, provesPassphrase } from "../at-rest";
-import { toClip, toDevice, type ClipRow, type DeviceRow, type UserRow, WRAPPED_KEY_PATTERN } from "../db";
+import { assertKdf, toClip, toDevice, type ClipRow, type DeviceRow, type UserRow, WRAPPED_KEY_PATTERN } from "../db";
 import { forgetSignIns } from "../signin-attempts";
 import { sha256, timingSafeEqual } from "../ids";
 import { deleteBlobs } from "../r2";
@@ -96,13 +96,14 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     if (typeof body.keyEpoch !== "number" || !Number.isSafeInteger(body.keyEpoch) || body.keyEpoch < 0) {
       throw new HTTPException(400, { message: "keyEpoch must be a whole number" });
     }
+    const kdf = assertKdf(body.kdf);
     const { userId, deviceName } = c.var.device;
     const store = await forStorage(c.env, userId, wrapped, body.authHash);
     const reset = await c.env.DB.prepare(
-      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?
+      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?, kdf = ?
         WHERE id = ? AND key_epoch = ? RETURNING email`,
     )
-      .bind(store.wrapped, store.authHash, userId, body.keyEpoch)
+      .bind(store.wrapped, store.authHash, kdf, userId, body.keyEpoch)
       .first<{ email: string | null }>();
     if (!reset) {
       return c.json<ApiError>(
@@ -338,6 +339,7 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         plan: account.plan,
         createdAt: account.created_at,
         kdfSalt: account.kdf_salt,
+        kdf: account.kdf,
         wrappedVaultKey: account.wrapped_vault_key,
         keyEpoch: account.key_epoch,
       },

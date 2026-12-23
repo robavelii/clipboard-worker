@@ -65,8 +65,8 @@ a size. Deleting or expiring the clip deletes the chunks.
 ## Keys
 
 ```
-passphrase ──PBKDF2, 600k──► master ──HKDF──► key-encryption key ──wraps──► vault key (random)
-                                     └─HKDF──► passphrase proof (the server keeps its SHA-256)
+passphrase ──slow KDF, salt──► master ──HKDF──► key-encryption key ──wraps──► vault key (random)
+                                      └─HKDF──► passphrase proof (the server keeps its SHA-256)
 
 vault key ──HKDF──► AES-GCM-256    clip envelopes
           ──HKDF──► HMAC-SHA256    dedupe tags

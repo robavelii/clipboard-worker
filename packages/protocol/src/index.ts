@@ -154,6 +154,8 @@ export interface MintSignupInviteResponse {
 
 export interface SigninSaltResponse {
   kdfSalt: string;
+  /** How the passphrase becomes keys: `ARGON2ID` in @clipsync/crypto, or null for PBKDF2. Absent from servers before §66. */
+  kdf?: string | null;
 }
 
 /** DELETE /api/account (decisions §46): one of the two confirmations. */
@@ -180,6 +182,8 @@ export interface AdminPassphraseResetRequest {
   adminSecret: string;
   /** The vault key of `keyEpoch`, wrapped under the new passphrase ("k1."). */
   wrappedVaultKey: string;
+  /** The KDF of the passphrase it is wrapped under; PBKDF2 when absent. */
+  kdf?: string | null;
   /** SHA-256 of the new passphrase's proof. */
   authHash: string;
   keyEpoch: number;
@@ -212,6 +216,7 @@ export interface AccountExport {
     plan: string;
     createdAt: number;
     kdfSalt: string;
+    kdf?: string | null;
     wrappedVaultKey: string | null;
     keyEpoch: number;
   };
@@ -258,6 +263,7 @@ export interface RecoveryOpenRequest {
 export interface RecoveryOpenResponse {
   userId: string;
   kdfSalt: string;
+  kdf?: string | null;
   keyEpoch: number;
   publicKey: string;
   wrappedPrivateKey: string;
@@ -274,6 +280,8 @@ export interface RecoveryResetRequest {
   recoveryProof: string;
   /** The vault key, wrapped under the new passphrase. */
   wrappedVaultKey: string;
+  /** The KDF of the passphrase it is wrapped under; PBKDF2 when absent. */
+  kdf?: string | null;
   /** Proof hash for the new passphrase. */
   authHash: string;
   /** The epoch the vault key is from; refused if the account has moved on. */
@@ -287,7 +295,7 @@ export interface RecoveryResetRequest {
 /** POST /api/signin: this device into an existing account, with no other device at hand. */
 export interface SigninRequest {
   email: string;
-  /** The passphrase's proof (`openVault(passphrase, kdfSalt).authProof`), never the passphrase. */
+  /** The passphrase's proof (`openVault(passphrase, kdfSalt, kdf).authProof`), never the passphrase. */
   authProof: string;
   deviceName: string;
   platform: Platform;
@@ -305,6 +313,8 @@ export interface Credentials {
   deviceId: string;
   token: string;
   kdfSalt: string;
+  /** How the passphrase becomes keys: `ARGON2ID` in @clipsync/crypto, or null for PBKDF2. Absent from servers before §66. */
+  kdf?: string | null;
   /**
    * The account's vault key, sealed under the passphrase. null on an account
    * that predates it -- the first device to unlock writes it.
@@ -329,6 +339,8 @@ export interface Credentials {
  */
 export interface PutVaultKeyRequest {
   wrappedVaultKey: string;
+  /** The KDF of the passphrase it is wrapped under; PBKDF2 when absent. */
+  kdf?: string | null;
   /** authHashOf() the proof for the passphrase this key is now wrapped under. */
   authHash: string;
   /**
@@ -356,6 +368,7 @@ export interface ClaimVaultAuthResponse {
 
 export interface VaultKeyResponse {
   kdfSalt: string;
+  kdf?: string | null;
   wrappedVaultKey: string | null;
   /** The epoch `wrappedVaultKey` belongs to. */
   keyEpoch: number;
@@ -470,6 +483,7 @@ export interface WhoAmI {
   deviceName: string;
   platform: Platform;
   kdfSalt: string;
+  kdf?: string | null;
   wrappedVaultKey: string | null;
   keyEpoch: number;
 }

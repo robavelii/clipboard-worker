@@ -175,7 +175,7 @@ function DevicesSection({ api, creds, onSignOut, onRekey }: Props & { onRekey: (
     setBusy(true);
     setError(null);
     try {
-      await revokeWithPassphrase(api, device.id, confirming.passphrase, creds.kdfSalt);
+      await revokeWithPassphrase(api, device.id, confirming.passphrase);
       setRevoked(device.name);
       setConfirming(null);
       load();
@@ -541,22 +541,20 @@ function AccountSection({ api, creds, ring, onDeleted }: Props) {
   useEffect(load, [load]);
   return (
     <>
-      <EmailGroup api={api} kdfSalt={creds.kdfSalt} email={me?.email ?? null} loaded={me !== null} onChanged={load} />
+      <EmailGroup api={api} email={me?.email ?? null} loaded={me !== null} onChanged={load} />
       <ExportGroup api={api} creds={creds} ring={ring} />
-      <DeleteGroup api={api} kdfSalt={creds.kdfSalt} hasEmail={Boolean(me?.email)} onDeleted={onDeleted} />
+      <DeleteGroup api={api} hasEmail={Boolean(me?.email)} onDeleted={onDeleted} />
     </>
   );
 }
 
 function EmailGroup({
   api,
-  kdfSalt,
   email,
   loaded,
   onChanged,
 }: {
   api: ApiClient;
-  kdfSalt: string;
   email: string | null;
   loaded: boolean;
   onChanged: () => void;
@@ -587,7 +585,7 @@ function EmailGroup({
     setBusy(true);
     setError(null);
     try {
-      await setAccountEmail(api, { email: address.trim(), code: code.trim(), passphrase, kdfSalt });
+      await setAccountEmail(api, { email: address.trim(), code: code.trim(), passphrase });
       setStep("idle");
       setCode("");
       setPassphrase("");
@@ -723,12 +721,10 @@ function ExportGroup({ api, creds, ring }: { api: ApiClient; creds: Credentials;
 
 function DeleteGroup({
   api,
-  kdfSalt,
   hasEmail,
   onDeleted,
 }: {
   api: ApiClient;
-  kdfSalt: string;
   hasEmail: boolean;
   onDeleted: () => void;
 }) {
@@ -758,7 +754,7 @@ function DeleteGroup({
     setBusy(true);
     setError(null);
     try {
-      if (by === "passphrase") await deleteAccountWithPassphrase(api, secret, kdfSalt);
+      if (by === "passphrase") await deleteAccountWithPassphrase(api, secret);
       else await api.deleteAccount({ emailCode: secret.trim() });
       onDeleted();
     } catch (err) {

@@ -26,7 +26,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' https://clip.rfh.et wss://clip.rfh.et http://127.0.0.1:8787 ws://127.0.0.1:8787; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://clip.rfh.et wss://clip.rfh.et http://127.0.0.1:8787 ws://127.0.0.1:8787; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

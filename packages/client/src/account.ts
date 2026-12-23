@@ -13,7 +13,7 @@ import type { Credentials, Platform } from "@clipsync/protocol";
 import { openVault, type VaultKey } from "@clipsync/crypto";
 import { ApiClient, ApiRequestError } from "./index";
 import { setUpRecovery } from "./recovery";
-import { unlockVault } from "./vault";
+import { openAccount, unlockVault } from "./vault";
 
 export interface Enrolled {
   credentials: Credentials;
@@ -35,14 +35,14 @@ interface Common {
  * Delete the account `api`'s device belongs to, confirmed by its passphrase:
  * the proof goes to the server, never the passphrase.
  */
-export async function deleteAccountWithPassphrase(api: ApiClient, passphrase: string, kdfSalt: string): Promise<void> {
-  const { authProof } = await openVault(passphrase, kdfSalt);
+export async function deleteAccountWithPassphrase(api: ApiClient, passphrase: string): Promise<void> {
+  const { authProof } = await openAccount(api, passphrase);
   await api.deleteAccount({ authProof });
 }
 
 /** Sign another of the account's devices out, confirmed by the passphrase (decisions §65). */
-export async function revokeWithPassphrase(api: ApiClient, deviceId: string, passphrase: string, kdfSalt: string): Promise<void> {
-  const { authProof } = await openVault(passphrase, kdfSalt);
+export async function revokeWithPassphrase(api: ApiClient, deviceId: string, passphrase: string): Promise<void> {
+  const { authProof } = await openAccount(api, passphrase);
   await api.revokeDevice(deviceId, authProof);
 }
 
@@ -53,9 +53,9 @@ export async function revokeWithPassphrase(api: ApiClient, deviceId: string, pas
  */
 export async function setAccountEmail(
   api: ApiClient,
-  opts: { email: string; code: string; passphrase: string; kdfSalt: string },
+  opts: { email: string; code: string; passphrase: string },
 ): Promise<string> {
-  const { authProof } = await openVault(opts.passphrase, opts.kdfSalt);
+  const { authProof } = await openAccount(api, opts.passphrase);
   return (await api.setEmail({ email: opts.email, code: opts.code, authProof })).email;
 }
 
@@ -98,8 +98,8 @@ export async function signUp(opts: Common & { code?: string; invite?: string }):
 /** Enrol this device into the account at `email`, given its passphrase. */
 export async function signIn(opts: Common): Promise<Enrolled> {
   const anonymous = new ApiClient(opts.baseUrl, undefined, opts.fetchImpl);
-  const { kdfSalt } = await anonymous.signinSalt(opts.email);
-  const { authProof } = await openVault(opts.passphrase, kdfSalt);
+  const { kdfSalt, kdf } = await anonymous.signinSalt(opts.email);
+  const { authProof } = await openVault(opts.passphrase, kdfSalt, kdf);
   const credentials = await anonymous.signin({
     email: opts.email,
     authProof,

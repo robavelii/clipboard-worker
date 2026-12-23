@@ -177,7 +177,7 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
       throw new HTTPException(400, { message: "a code from the email, or an invite, is required" });
     }
 
-    const user: Pick<UserRow, "id" | "kdf_salt"> = { id: newId("usr"), kdf_salt: randomSalt() };
+    const user: Pick<UserRow, "id" | "kdf_salt" | "kdf"> = { id: newId("usr"), kdf_salt: randomSalt(), kdf: null };
     const inserted = await c.env.DB.prepare(
       `INSERT INTO users (id, kdf_salt, created_at, email, plan)
        SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = ?)`,
@@ -192,6 +192,7 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
       deviceId,
       token,
       kdfSalt: user.kdf_salt,
+      kdf: user.kdf,
       wrappedVaultKey: null,
       createdAccount: true,
       keyEpoch: 0,
@@ -200,12 +201,15 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
 
 export const signinRoutes = new Hono<{ Bindings: Env }>()
 
-  /** The salt to derive the passphrase's proof with. */
+  /** The salt and KDF to derive the passphrase's proof with. */
   .post("/salt", rateLimit("UNAUTH_LIMIT", "signin-salt"), async (c) => {
     const body = await c.req.json<{ email?: unknown }>().catch(() => ({}) as { email?: unknown });
     const email = requireEmail(body.email);
-    const user = await c.env.DB.prepare("SELECT kdf_salt FROM users WHERE email = ?").bind(email).first<{ kdf_salt: string }>();
-    return c.json<SigninSaltResponse>({ kdfSalt: user?.kdf_salt ?? (await standInSalt(c.env.ADMIN_SECRET, email)) });
+    const user = await c.env.DB.prepare("SELECT kdf_salt, kdf FROM users WHERE email = ?").bind(email).first<Pick<UserRow, "kdf_salt" | "kdf">>();
+    return c.json<SigninSaltResponse>({
+      kdfSalt: user?.kdf_salt ?? (await standInSalt(c.env.ADMIN_SECRET, email)),
+      kdf: user?.kdf ?? null,
+    });
   })
 
   /** Enrol this device, given the email and the passphrase's proof. */
@@ -234,6 +238,7 @@ export const signinRoutes = new Hono<{ Bindings: Env }>()
       deviceId,
       token,
       kdfSalt: user.kdf_salt,
+      kdf: user.kdf,
       wrappedVaultKey: user.wrapped_vault_key,
       keyEpoch: user.key_epoch,
     });

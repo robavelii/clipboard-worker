@@ -1,11 +1,15 @@
 /** D1 row shapes and the mappers to the shared wire types. */
 
 import type { Clip, Device, Platform } from "@clipsync/protocol";
+import { isKnownKdf } from "@clipsync/crypto";
+import { HTTPException } from "hono/http-exception";
 import { openUser } from "./at-rest";
 
 export interface UserRow {
   id: string;
   kdf_salt: string;
+  /** The KDF its passphrase goes through; null is PBKDF2 (§66). Set with `wrapped_vault_key`. */
+  kdf: string | null;
   /** Sealed under the passphrase-derived KEK; null until migrated. Stored protected: read a row through `openUser` (at-rest.ts). */
   wrapped_vault_key: string | null;
   /** SHA-256 of the passphrase proof, as stored: compare with `provesPassphrase` or `storedHashes`. null on accounts that predate it. */
@@ -101,6 +105,17 @@ export const PUBLIC_KEY_PATTERN = /^[A-Za-z0-9_-]{87}$/;
 
 /** A vault key wrapped under a passphrase: "k1.", or "k2.", bound to its account and epoch (§59). */
 export const WRAPPED_KEY_PATTERN = /^k[12]\./;
+
+/**
+ * The KDF of a new passphrase, as its client names it: null (PBKDF2) when it
+ * names none, as clients from before §66 do. One this server doesn't know is
+ * refused, since a device that doesn't either could never sign in.
+ */
+export function assertKdf(value: unknown): string | null {
+  const kdf = value ?? null;
+  if (!isKnownKdf(kdf)) throw new HTTPException(400, { message: "kdf is not one this server knows" });
+  return kdf;
+}
 
 /** A voucher for a public key: "m1." and an HMAC-SHA256, base64url (§56). */
 export const KEY_VOUCHER_PATTERN = /^m1\.[A-Za-z0-9_-]{43}$/;

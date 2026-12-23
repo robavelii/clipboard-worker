@@ -32,7 +32,7 @@ import {
 } from "@clipsync/protocol";
 import type { AuthVars } from "../auth";
 import { forStorage, storedHashes } from "../at-rest";
-import { KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, type UserRow, WRAPPED_KEY_PATTERN } from "../db";
+import { assertKdf, KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, type UserRow, WRAPPED_KEY_PATTERN } from "../db";
 import { forgetSignIns } from "../signin-attempts";
 import { sha256, timingSafeEqual } from "../ids";
 import { passphraseLimit, rateLimit } from "../limits";
@@ -168,6 +168,7 @@ export const recoveryRoutes = new Hono<{ Bindings: Env }>()
     return c.json<RecoveryOpenResponse>({
       userId: user.id,
       kdfSalt: user.kdf_salt,
+      kdf: user.kdf,
       keyEpoch: user.key_epoch,
       publicKey: user.recovery_public_key,
       wrappedPrivateKey: user.recovery_private,
@@ -188,6 +189,7 @@ export const recoveryRoutes = new Hono<{ Bindings: Env }>()
       throw new HTTPException(400, { message: "authHash must be a base64url SHA-256" });
     }
     const keyEpoch = epochOf(body.keyEpoch);
+    const kdf = assertKdf(body.kdf);
     const deviceName = assertDeviceName(body.deviceName);
     const platform = assertPlatform(body.platform);
 
@@ -198,10 +200,10 @@ export const recoveryRoutes = new Hono<{ Bindings: Env }>()
     // re-key landing meanwhile changes nothing.
     const store = await forStorage(c.env, user.id, wrapped, body.authHash);
     const reset = await c.env.DB.prepare(
-      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?
+      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?, kdf = ?
         WHERE id = ? AND recovery_hash = ? AND key_epoch = ?`,
     )
-      .bind(store.wrapped, store.authHash, user.id, user.recovery_hash, keyEpoch)
+      .bind(store.wrapped, store.authHash, kdf, user.id, user.recovery_hash, keyEpoch)
       .run();
     if (!reset.meta.changes) {
       return c.json<ApiError>(
@@ -269,6 +271,7 @@ export const recoveryRoutes = new Hono<{ Bindings: Env }>()
       deviceId,
       token,
       kdfSalt: user.kdf_salt,
+      kdf,
       wrappedVaultKey: wrapped,
       keyEpoch: user.key_epoch,
     });

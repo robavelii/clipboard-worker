@@ -28,6 +28,7 @@ import {
 } from "@clipsync/crypto";
 import type { Credentials, Platform } from "@clipsync/protocol";
 import { ApiClient, ApiRequestError } from "./index";
+import { openAccount } from "./vault";
 
 /**
  * Make a recovery key for the account `api`'s device is in, replacing any it
@@ -37,9 +38,9 @@ export async function setUpRecovery(
   api: ApiClient,
   opts: { account: string; passphrase: string; kdfSalt: string; vaultKey: VaultKey },
 ): Promise<string> {
-  const { wrappedVaultKey, keyEpoch } = await api.vaultKey();
+  const { wrappedVaultKey, keyEpoch, kdf } = await api.vaultKey();
   if (!wrappedVaultKey) throw new Error("this account has no wrapped vault key yet -- unlock it once first");
-  const opened = await openVault(opts.passphrase, opts.kdfSalt);
+  const opened = await openVault(opts.passphrase, opts.kdfSalt, kdf);
   // A wrong passphrase fails here (DecryptError), before anything is sent.
   if ((await unwrapVaultKey(opened.kek, wrappedVaultKey, { account: opts.account, epoch: keyEpoch })) !== opts.vaultKey) {
     throw new Error("the passphrase opens a different vault key than this device holds -- restart it to pick up a re-key first");
@@ -49,6 +50,12 @@ export async function setUpRecovery(
   const voucher = await vouchForKey(opts.vaultKey, recoveryKeyOf(opts.account, keyEpoch, material.publicKey));
   await api.setRecovery({ authProof: opened.authProof, ...material, voucher });
   return recoveryKey;
+}
+
+/** Remove the account's recovery key, confirmed by its passphrase. */
+export async function removeRecoveryKey(api: ApiClient, passphrase: string): Promise<void> {
+  const { authProof } = await openAccount(api, passphrase);
+  await api.removeRecovery(authProof);
 }
 
 /** An account's recovery key, as its voucher names it. */
@@ -96,11 +103,12 @@ export async function recoverAccount(opts: {
   const found = await api.recoveryOpen({ email: opts.email, recoveryProof });
   const vaultKey = await openRecovery(opts.recoveryKey, found.userId, found);
 
-  const next = await openVault(opts.newPassphrase, found.kdfSalt);
+  const next = await openVault(opts.newPassphrase, found.kdfSalt, found.kdf);
   const credentials = await api.recoveryReset({
     email: opts.email,
     recoveryProof,
     wrappedVaultKey: await wrapVaultKey(next.kek, vaultKey),
+    kdf: found.kdf,
     authHash: await authHashOf(next.authProof),
     keyEpoch: found.keyEpoch,
     deviceName: opts.deviceName,
