@@ -2166,3 +2166,31 @@ answer as the key, and an object is harder to assemble wrongly.
 Trap: `k1.` stays readable, so a client can't yet tell a key of an earlier
 epoch from the current one. That needs `k1.` refused, which can follow only
 when no account has one left.
+
+## 60. A re-key's copies will be sealed from the key they replace
+
+A re-key seals the new vault key to each device's public key (`d1.`). `d2.`
+adds one input to that seal, a key derived from the vault key being replaced.
+Both ends hold that key and the server doesn't, so a copy that opens was made
+by a device of the account.
+
+**It goes in as HKDF's salt**, as a link's secret does (§57), rather than as a
+separate MAC. There is one check instead of two, and none to forget.
+
+**This release reads `d2.` and still writes `d1.`**, for the reason in §59: a
+device that can't read its copy has to be enrolled again. The server takes
+both. Refusing `d1.` comes after writing `d2.`, and needs the server to turn
+away re-keys from clients that would still write it.
+
+**The server keeps each device's last sixteen copies.** It used to keep only
+the newest, which was enough when each stood alone. A `d2.` copy opens only
+with the key before it, so a device that was offline for three re-keys takes
+all three in turn. It gets the keys in between as well, and can read clips
+that were not yet moved to the newest one.
+
+Traps:
+- A copy in the middle that doesn't open is skipped, not fatal. The one after
+  may be a `d1.`, which needs no earlier key. Only the current epoch's copy has
+  to open.
+- The recovery key's copy stays `d1.`. It is opened from the recovery key
+  alone, by someone who has no earlier vault key.

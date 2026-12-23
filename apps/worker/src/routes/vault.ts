@@ -41,6 +41,12 @@ const MAX_WRAPPED_LENGTH = 512;
 /** One per device. Far above anyone's device count; bounds the batch. */
 const MAX_SEALED_KEYS = 64;
 
+/**
+ * How many re-keys' copies a device can catch up on. One that missed more is
+ * enrolled again, like one that was left out.
+ */
+const KEPT_EPOCHS = 16;
+
 /** SHA-256, base64url: 43 characters. */
 const AUTH_HASH = /^[A-Za-z0-9_-]{43}$/;
 
@@ -67,19 +73,32 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     });
   })
 
-  /** This device's sealed copy of the current vault key, if a re-key made one. */
+  /**
+   * This device's sealed copy of the current vault key, if a re-key made one,
+   * and those of the re-keys before it: a "d2." copy opens only with the key
+   * it replaced, so a device that missed some takes them in turn.
+   */
   .get("/sealed", async (c) => {
-    const row = await c.env.DB.prepare(
-      `SELECT u.key_epoch AS epoch, s.sealed AS sealed
+    const { results } = await c.env.DB.prepare(
+      `SELECT u.key_epoch AS current, s.epoch AS epoch, s.sealed AS sealed
          FROM users u
          LEFT JOIN sealed_vault_keys s
-           ON s.device_id = ? AND s.epoch = u.key_epoch
-        WHERE u.id = ?`,
+           ON s.device_id = ? AND s.epoch <= u.key_epoch
+        WHERE u.id = ?
+        ORDER BY s.epoch`,
     )
       .bind(c.var.device.deviceId, c.var.device.userId)
-      .first<{ epoch: number; sealed: string | null }>();
-    if (!row) throw new HTTPException(500, { message: "account missing" });
-    return c.json<SealedVaultKeyResponse>({ epoch: row.epoch, sealed: row.sealed });
+      .all<{ current: number; epoch: number | null; sealed: string | null }>();
+    if (!results[0]) throw new HTTPException(500, { message: "account missing" });
+    const epoch = results[0].current;
+    const copies = results.flatMap((row) =>
+      row.epoch !== null && row.sealed !== null ? [{ epoch: row.epoch, sealed: row.sealed }] : [],
+    );
+    return c.json<SealedVaultKeyResponse>({
+      epoch,
+      sealed: copies.find((copy) => copy.epoch === epoch)?.sealed ?? null,
+      earlier: copies.filter((copy) => copy.epoch < epoch),
+    });
   })
 
   /**
@@ -155,11 +174,11 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         !activeIds.has(entry.deviceId) ||
         sealedFor.has(entry.deviceId) ||
         typeof entry.sealed !== "string" ||
-        !entry.sealed.startsWith("d1.") ||
+        !/^d[12]\./.test(entry.sealed) ||
         entry.sealed.length > MAX_WRAPPED_LENGTH
       ) {
         throw new HTTPException(400, {
-          message: "each sealed key must be a d1 envelope for a distinct active device",
+          message: "each sealed key must be a d1 or d2 envelope for a distinct active device",
         });
       }
       sealedFor.add(entry.deviceId);
@@ -200,12 +219,12 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
           `UPDATE devices SET key_voucher = (SELECT value FROM json_each(?) WHERE key = devices.id)
             WHERE user_id = ? AND ${bumped}`,
         ).bind(JSON.stringify(vouchers), userId, userId, toEpoch),
-        // Copies for retired epochs are dead weight once the bump lands.
+        // A device that is offline may still need the last few.
         c.env.DB.prepare(
           `DELETE FROM sealed_vault_keys
-            WHERE epoch < ? AND device_id IN (SELECT id FROM devices WHERE user_id = ?)
+            WHERE epoch <= ? AND device_id IN (SELECT id FROM devices WHERE user_id = ?)
               AND ${bumped}`,
-        ).bind(toEpoch, userId, userId, toEpoch),
+        ).bind(toEpoch - KEPT_EPOCHS, userId, userId, toEpoch),
       ]);
     } catch {
       // A concurrent re-key to the same epoch collides on the primary key and

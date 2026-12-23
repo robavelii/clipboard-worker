@@ -16,12 +16,17 @@
  * stores these copies per device and epoch: binding them means it cannot hand
  * one device another's copy, or pass off an old epoch's key as the current
  * one. Both public keys are bound for the same reason as in ./link.ts.
+ *
+ * "d2." (decisions §60) is the same with one more input, HKDF's salt: a key
+ * derived from the vault key being replaced. Only a device that held that one
+ * can make a copy that opens, and only a device that held it can open one.
  */
 
 import { fromBase64Url, toBase64Url } from "./base64";
 import { createEcdhKeypair, CURVE, ecdhAesKey, type EcdhKeypair } from "./ecdh";
 
 export const DEVICE_SEAL_PREFIX = "d1";
+export const REKEY_SEAL_PREFIX = "d2";
 
 const IV_BYTES = 12;
 
@@ -75,25 +80,44 @@ export async function importDeviceKeypair(
 }
 
 function sealInfo(
+  version: "v1" | "v2",
   deviceId: string,
   epoch: number,
   devicePublicKey: string,
   ephemeralPublicKey: string,
 ): string {
-  return `clipsync:device-seal:v1:${deviceId}:${epoch}:${devicePublicKey}:${ephemeralPublicKey}`;
+  return `clipsync:device-seal:${version}:${deviceId}:${epoch}:${devicePublicKey}:${ephemeralPublicKey}`;
 }
 
-/** Seal `vaultKey` so that only `device`, and only as epoch `epoch`, can open it. */
+/** What a "d2." copy takes from the vault key it replaces. */
+async function saltFrom(previousKey: string): Promise<Uint8Array<ArrayBuffer>> {
+  const source = await crypto.subtle.importKey("raw", fromBase64Url(previousKey), "HKDF", false, ["deriveBits"]);
+  const info = new TextEncoder().encode("clipsync:rekey-from:v1");
+  return new Uint8Array(
+    await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info }, source, 256),
+  );
+}
+
+/**
+ * Seal `vaultKey` so that only `device`, and only as epoch `epoch`, can open
+ * it. With `previousKey`, the vault key of the epoch before, the copy also
+ * proves it was made by a device that held that one.
+ *
+ * Nothing passes `previousKey` yet: a client must be able to read "d2."
+ * before any other writes it (decisions §60).
+ */
 export async function sealVaultKeyForDevice(
   device: { deviceId: string; publicKey: string },
   epoch: number,
   vaultKey: string,
+  previousKey?: string,
 ): Promise<string> {
   const ephemeral = await createEcdhKeypair(false);
   const key = await ecdhAesKey(
     ephemeral.privateKey,
     device.publicKey,
-    sealInfo(device.deviceId, epoch, device.publicKey, ephemeral.publicKey),
+    sealInfo(previousKey ? "v2" : "v1", device.deviceId, epoch, device.publicKey, ephemeral.publicKey),
+    previousKey ? await saltFrom(previousKey) : undefined,
   );
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
   const ct = await crypto.subtle.encrypt(
@@ -102,29 +126,36 @@ export async function sealVaultKeyForDevice(
     fromBase64Url(vaultKey),
   );
   return [
-    DEVICE_SEAL_PREFIX,
+    previousKey ? REKEY_SEAL_PREFIX : DEVICE_SEAL_PREFIX,
     ephemeral.publicKey,
     toBase64Url(iv),
     toBase64Url(new Uint8Array(ct)),
   ].join(".");
 }
 
+/** `previousKey` is the vault key this device holds for the epoch before, if it does. */
 export async function openVaultKeyForDevice(
   keypair: DeviceKeypair,
   deviceId: string,
   epoch: number,
   sealed: string,
+  previousKey?: string,
 ): Promise<string> {
   const parts = sealed.split(".");
-  if (parts.length !== 4 || parts[0] !== DEVICE_SEAL_PREFIX) {
+  const chained = parts[0] === REKEY_SEAL_PREFIX;
+  if (parts.length !== 4 || !(chained || parts[0] === DEVICE_SEAL_PREFIX)) {
     throw new DeviceSealError("not a device-sealed vault key");
+  }
+  if (chained && !previousKey) {
+    throw new DeviceSealError("this sealed key follows one this device does not hold");
   }
   const [, ephemeralPublicKey, iv, ct] = parts as [string, string, string, string];
   try {
     const key = await ecdhAesKey(
       keypair.privateKey,
       ephemeralPublicKey,
-      sealInfo(deviceId, epoch, keypair.publicKey, ephemeralPublicKey),
+      sealInfo(chained ? "v2" : "v1", deviceId, epoch, keypair.publicKey, ephemeralPublicKey),
+      chained ? await saltFrom(previousKey!) : undefined,
     );
     const raw = await crypto.subtle.decrypt(
       { name: "AES-GCM", iv: fromBase64Url(iv) },

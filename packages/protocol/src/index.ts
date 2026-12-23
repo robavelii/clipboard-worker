@@ -369,8 +369,13 @@ export interface SetDeviceKeyRequest {
 /** This device's sealed copy of the current vault key, if one was made. */
 export interface SealedVaultKeyResponse {
   epoch: number;
-  /** "d1." envelope, or null when the re-key did not seal one for this device. */
+  /** "d1." or "d2." envelope, or null when the re-key did not seal one for this device. */
   sealed: string | null;
+  /**
+   * Its copies from the re-keys before, oldest first, for a device that missed
+   * some. Absent from a server that keeps only the last.
+   */
+  earlier?: { epoch: number; sealed: string }[];
 }
 
 export interface SealedKeyEntry {

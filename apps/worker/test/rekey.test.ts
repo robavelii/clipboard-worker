@@ -117,12 +117,12 @@ describe("POST /api/vault/rotate", () => {
     const forPhone = (await (
       await api("/api/vault/sealed", { token: phone.token })
     ).json()) as SealedVaultKeyResponse;
-    expect(forPhone).toEqual({ epoch: 1, sealed: "d1.eph.iv.for-phone" });
+    expect(forPhone).toEqual({ epoch: 1, sealed: "d1.eph.iv.for-phone", earlier: [] });
 
     const forOwner = (await (
       await api("/api/vault/sealed", { token: owner.token })
     ).json()) as SealedVaultKeyResponse;
-    expect(forOwner).toEqual({ epoch: 1, sealed: null });
+    expect(forOwner).toEqual({ epoch: 1, sealed: null, earlier: [] });
   });
 
   it("requires the current passphrase", async () => {
