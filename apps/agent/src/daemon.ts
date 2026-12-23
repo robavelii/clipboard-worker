@@ -71,6 +71,7 @@ import {
   type AgentConfig,
 } from "./config";
 import { extensionFor, mimeFor } from "./mime";
+import { printable } from "./printable";
 import { receiveSettings, saveReceived, type ReceiveSettings } from "./receive";
 
 const POLL_INTERVAL_MS = 600;
@@ -930,11 +931,11 @@ export class Daemon {
         break;
 
       case "device.connected":
-        if (this.options.verbose) log(`device online: ${msg.deviceName}`);
+        if (this.options.verbose) log(`device online: ${printable(msg.deviceName)}`);
         break;
 
       case "device.disconnected":
-        if (this.options.verbose) log(`device offline: ${msg.deviceName}`);
+        if (this.options.verbose) log(`device offline: ${printable(msg.deviceName)}`);
         break;
 
       default:
