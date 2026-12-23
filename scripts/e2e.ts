@@ -108,7 +108,7 @@ await expectStatus("bad token is rejected", () => new ApiClient(BASE, "garbage")
 
 console.log("\n--- vault ---");
 const unlocked = await unlockVault(
-  pcApi, PASS, pc.kdfSalt, pc.wrappedVaultKey, pc.createdAccount ?? false,
+  pcApi, PASS, pc, pc.createdAccount ?? false,
 );
 const vaultKey = unlocked.vaultKey;
 check("vault key is available after bootstrap", Boolean(vaultKey));
@@ -119,12 +119,12 @@ check("server stores only the wrapped vault key",
   !storedVault.wrappedVaultKey!.includes(vaultKey),
   "raw vault key leaked to the server!");
 
-const reopened = await unlockVault(pcApi, PASS, pc.kdfSalt, storedVault.wrappedVaultKey);
+const reopened = await unlockVault(pcApi, PASS, { ...pc, ...storedVault });
 check("the same passphrase reopens the same vault key", reopened.vaultKey === vaultKey);
 
 let wrongRejected = false;
 try {
-  await unlockVault(pcApi, "definitely the wrong one", pc.kdfSalt, storedVault.wrappedVaultKey);
+  await unlockVault(pcApi, "definitely the wrong one", { ...pc, ...storedVault });
 } catch { wrongRejected = true; }
 check("a wrong passphrase cannot unwrap the vault key", wrongRejected);
 
@@ -228,7 +228,7 @@ const laptopApi = new ApiClient(BASE, laptop.token);
 // from the passphrase. On an account with a random vault key those are not
 // the same thing, which is the whole point of the indirection.
 const laptopVault = await unlockVault(
-  laptopApi, PASS, laptop.kdfSalt, laptop.wrappedVaultKey,
+  laptopApi, PASS, laptop,
 );
 check("paired device unwraps the same vault key", laptopVault.vaultKey === vaultKey);
 const laptopKeys = await vaultKeysFrom(laptopVault.vaultKey, laptop.kdfSalt);
@@ -393,26 +393,26 @@ await expectStatus("a device without the passphrase cannot replace it",
 await expectStatus("nor by offering its own passphrase as the proof",
   () => phoneApi.putVaultKey({ ...hijackBody, authProof: hijack.authProof }), 403);
 check("the owner's passphrase still unlocks after the attempt",
-  (await unlockVault(pcApi, PASS, pc.kdfSalt, (await pcApi.vaultKey()).wrappedVaultKey))
+  (await unlockVault(pcApi, PASS, { ...pc, ...(await pcApi.vaultKey()) }))
     .vaultKey === vaultKey);
 
 let wrongCurrentRefused = false;
 try {
-  await changePassphrase(pcApi, pc.kdfSalt, "not the current one", "anything else");
+  await changePassphrase(pcApi, { account: pc.userId, kdfSalt: pc.kdfSalt }, "not the current one", "anything else");
 } catch { wrongCurrentRefused = true; }
 check("changing the passphrase needs the current one", wrongCurrentRefused);
 
 console.log("\n--- passphrase rotation ---");
 
-await changePassphrase(pcApi, pc.kdfSalt, PASS, "a brand new passphrase");
+await changePassphrase(pcApi, { account: pc.userId, kdfSalt: pc.kdfSalt }, PASS, "a brand new passphrase");
 const afterRotation = await pcApi.vaultKey();
 
-const withNew = await unlockVault(pcApi, "a brand new passphrase", pc.kdfSalt, afterRotation.wrappedVaultKey);
+const withNew = await unlockVault(pcApi, "a brand new passphrase", { ...pc, ...afterRotation });
 check("the new passphrase opens the same vault key", withNew.vaultKey === vaultKey);
 
 let oldRejected = false;
 try {
-  await unlockVault(pcApi, PASS, pc.kdfSalt, afterRotation.wrappedVaultKey);
+  await unlockVault(pcApi, PASS, { ...pc, ...afterRotation });
 } catch { oldRejected = true; }
 check("the old passphrase no longer unwraps it", oldRejected);
 
@@ -427,10 +427,10 @@ check("clips written before the change still decrypt", readBack.includes(TEXT),
 
 // Put the account back so the suite can be run twice in a row. Without this
 // the next run cannot unlock the vault it left behind.
-await changePassphrase(pcApi, pc.kdfSalt, "a brand new passphrase", PASS);
+await changePassphrase(pcApi, { account: pc.userId, kdfSalt: pc.kdfSalt }, "a brand new passphrase", PASS);
 const restored = await pcApi.vaultKey();
 check("the suite leaves the passphrase as it found it",
-  (await unlockVault(pcApi, PASS, pc.kdfSalt, restored.wrappedVaultKey)).vaultKey === vaultKey);
+  (await unlockVault(pcApi, PASS, { ...pc, ...restored })).vaultKey === vaultKey);
 
 console.log("\n--- tickets & revocation ---");
 /** Resolves true if the socket opens, false if the server refuses it. */
@@ -713,7 +713,7 @@ check("a write under the old key is refused as stale", staleCode === STALE_EPOCH
   `got ${staleCode}`);
 
 check("the passphrase unlocks the new key",
-  (await unlockVault(pcApi, PASS, pc.kdfSalt, (await pcApi.vaultKey()).wrappedVaultKey))
+  (await unlockVault(pcApi, PASS, { ...pc, ...(await pcApi.vaultKey()) }))
     .vaultKey === newKey);
 
 phoneSocket.close();
@@ -732,7 +732,7 @@ const second = await new ApiClient(BASE).signup({
 });
 check("an admin invite makes a second account", second.createdAccount === true && second.userId !== pc.userId);
 const secondApi = new ApiClient(BASE, second.token);
-const secondVault = await unlockVault(secondApi, OTHER_PASS, second.kdfSalt, second.wrappedVaultKey, true);
+const secondVault = await unlockVault(secondApi, OTHER_PASS, second, true);
 check("the second account gets a vault key of its own", Boolean(secondVault.vaultKey) && secondVault.vaultKey !== newKey);
 
 const secondClips = await secondApi.listClips();
@@ -754,7 +754,7 @@ const signedIn = await new ApiClient(BASE).signin({
   authProof: (await openVault(OTHER_PASS, secondSalt)).authProof,
 });
 const signedInVault = await unlockVault(
-  new ApiClient(BASE, signedIn.token), OTHER_PASS, signedIn.kdfSalt, signedIn.wrappedVaultKey,
+  new ApiClient(BASE, signedIn.token), OTHER_PASS, signedIn,
 );
 check("the passphrase signs a new device into the second account, with its key",
   signedIn.userId === second.userId && signedInVault.vaultKey === secondVault.vaultKey);

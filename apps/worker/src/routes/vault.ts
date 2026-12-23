@@ -29,11 +29,11 @@ import {
   type VaultKeyResponse,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
-import { getUserById, KEY_VOUCHER_PATTERN } from "../db";
+import { getUserById, KEY_VOUCHER_PATTERN, WRAPPED_KEY_PATTERN } from "../db";
 import { sha256 } from "../ids";
 
 /**
- * `k1.<iv>.<ciphertext>` and `d1.<pub>.<iv>.<ciphertext>` -- a generous
+ * `k1.<iv>.<ciphertext>` (or `k2.`) and `d1.<pub>.<iv>.<ciphertext>` -- a generous
  * ceiling; the real ones are about 90 and 180 characters.
  */
 const MAX_WRAPPED_LENGTH = 512;
@@ -109,10 +109,10 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const wrapped = body.wrappedVaultKey;
     if (
       typeof wrapped !== "string" ||
-      !wrapped.startsWith("k1.") ||
+      !WRAPPED_KEY_PATTERN.test(wrapped) ||
       wrapped.length > MAX_WRAPPED_LENGTH
     ) {
-      throw new HTTPException(400, { message: "wrappedVaultKey must be a k1 envelope" });
+      throw new HTTPException(400, { message: "wrappedVaultKey must be a k1 or k2 envelope" });
     }
     const sealedKeys = Array.isArray(body.sealedKeys) ? body.sealedKeys : null;
     if (!sealedKeys || sealedKeys.length > MAX_SEALED_KEYS) {
@@ -267,11 +267,11 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const wrapped = body.wrappedVaultKey;
     if (
       typeof wrapped !== "string" ||
-      !wrapped.startsWith("k1.") ||
+      !WRAPPED_KEY_PATTERN.test(wrapped) ||
       wrapped.length > MAX_WRAPPED_LENGTH
     ) {
       throw new HTTPException(400, {
-        message: "wrappedVaultKey must be a k1 envelope",
+        message: "wrappedVaultKey must be a k1 or k2 envelope",
       });
     }
     const authHash = assertAuthHash(body.authHash);

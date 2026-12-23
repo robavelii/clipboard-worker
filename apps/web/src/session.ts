@@ -106,18 +106,12 @@ export function forgetVaultKey(): void {
 export async function unlockWithPassphrase(
   api: ApiClient,
   passphrase: string,
-  kdfSalt: string,
-  enrolledWrappedKey: string | null,
+  creds: Credentials,
   persist?: boolean,
 ): Promise<VaultRing> {
   const current = await api.vaultKey().catch(() => null);
-  const { vaultKey } = await unlockVault(
-    api,
-    passphrase,
-    kdfSalt,
-    current ? current.wrappedVaultKey : enrolledWrappedKey,
-  );
-  const epoch = current?.keyEpoch ?? 0;
+  const { vaultKey } = await unlockVault(api, passphrase, { ...creds, ...current });
+  const epoch = current?.keyEpoch ?? creds.keyEpoch ?? 0;
   const held = cachedRing();
   const ring = held ? withKey(held, epoch, vaultKey) : ringOf(vaultKey, epoch);
   cacheRing(ring, persist);

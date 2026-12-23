@@ -41,7 +41,7 @@ export async function setUpRecovery(
   if (!wrappedVaultKey) throw new Error("this account has no wrapped vault key yet -- unlock it once first");
   const opened = await openVault(opts.passphrase, opts.kdfSalt);
   // A wrong passphrase fails here (DecryptError), before anything is sent.
-  if ((await unwrapVaultKey(opened.kek, wrappedVaultKey)) !== opts.vaultKey) {
+  if ((await unwrapVaultKey(opened.kek, wrappedVaultKey, { account: opts.account, epoch: keyEpoch })) !== opts.vaultKey) {
     throw new Error("the passphrase opens a different vault key than this device holds -- restart it to pick up a re-key first");
   }
   const recoveryKey = await generateRecoveryKey();

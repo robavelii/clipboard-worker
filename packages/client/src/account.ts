@@ -74,7 +74,7 @@ export async function signUp(opts: Common & { code?: string; invite?: string }):
   const api = new ApiClient(opts.baseUrl, credentials.token, opts.fetchImpl);
   // A new account: a fresh random vault key. Without `true`, unlockVault
   // would take a missing key for a legacy account's.
-  const { vaultKey, proofConflict } = await unlockVault(api, opts.passphrase, credentials.kdfSalt, null, true);
+  const { vaultKey, proofConflict } = await unlockVault(api, opts.passphrase, { ...credentials, wrappedVaultKey: null }, true);
   let recoveryKey: string | null = null;
   try {
     recoveryKey = await setUpRecovery(api, {
@@ -102,7 +102,7 @@ export async function signIn(opts: Common): Promise<Enrolled> {
   });
   const api = new ApiClient(opts.baseUrl, credentials.token, opts.fetchImpl);
   try {
-    const { vaultKey, proofConflict } = await unlockVault(api, opts.passphrase, credentials.kdfSalt, credentials.wrappedVaultKey);
+    const { vaultKey, proofConflict } = await unlockVault(api, opts.passphrase, credentials);
     return { credentials, vaultKey, proofConflict };
   } catch (err) {
     // The proof matched, so this should not happen; leave no device behind if it does.

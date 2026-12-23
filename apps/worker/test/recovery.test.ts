@@ -150,7 +150,7 @@ describe("the recovery key", () => {
     // A client that predates recovery keys cannot leave it behind.
     const { wrappedVaultKey } = await client.vaultKey();
     const opened = await openVault(pass, credentials.kdfSalt);
-    expect(await unwrapVaultKey(opened.kek, wrappedVaultKey!)).toBe(vaultKey);
+    expect(await unwrapVaultKey(opened.kek, wrappedVaultKey!, { account: credentials.userId, epoch: 0 })).toBe(vaultKey);
     const old = await client
       .rotateVault({
         fromEpoch: 0,

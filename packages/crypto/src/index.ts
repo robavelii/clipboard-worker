@@ -35,6 +35,8 @@
 export const PBKDF2_ITERATIONS = 600_000;
 export const ENVELOPE_PREFIX = "v1";
 export const WRAPPED_KEY_PREFIX = "k1";
+/** Bound to its account and epoch (decisions §59). */
+export const BOUND_KEY_PREFIX = "k2";
 
 const IV_BYTES = 12;
 const SALT_BYTES = 16;
@@ -162,6 +164,38 @@ export async function authHashOf(authProof: string): Promise<string> {
   return toBase64Url(new Uint8Array(digest));
 }
 
+/** Which vault key a wrapped one is: whose, and of which epoch. */
+export interface WrappedKeyContext {
+  /** The account id. */
+  account: string;
+  epoch: number;
+}
+
+/** JSON, so that no id can run into the epoch. */
+const boundKeyAad = ({ account, epoch }: WrappedKeyContext) =>
+  enc.encode(JSON.stringify(["clipsync:wrapped-key:v2", account, epoch]));
+
+/**
+ * Seal the vault key for storage on the server, as a key that opens only for
+ * the account and epoch it is for.
+ *
+ * Nothing calls this yet: a client must be able to read "k2." before any
+ * other writes it (decisions §59).
+ */
+export async function wrapBoundVaultKey(
+  kek: CryptoKey,
+  vaultKey: VaultKey,
+  context: WrappedKeyContext,
+): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+  const ct = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: boundKeyAad(context) },
+    kek,
+    fromBase64Url(vaultKey),
+  );
+  return `${BOUND_KEY_PREFIX}.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ct))}`;
+}
+
 /** Seal the vault key for storage on the server. */
 export async function wrapVaultKey(
   kek: CryptoKey,
@@ -176,17 +210,27 @@ export async function wrapVaultKey(
   return `${WRAPPED_KEY_PREFIX}.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ct))}`;
 }
 
+/**
+ * Open a wrapped vault key. `context` is what the caller takes it for: a
+ * "k2." one made for anything else does not open, and a "k1." one can't say.
+ */
 export async function unwrapVaultKey(
   kek: CryptoKey,
   wrapped: string,
+  context: WrappedKeyContext,
 ): Promise<VaultKey> {
   const parts = wrapped.split(".");
-  if (parts.length !== 3 || parts[0] !== WRAPPED_KEY_PREFIX) {
+  const bound = parts[0] === BOUND_KEY_PREFIX;
+  if (parts.length !== 3 || !(bound || parts[0] === WRAPPED_KEY_PREFIX)) {
     throw new DecryptError("unsupported wrapped-key format");
   }
   try {
     const raw = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: fromBase64Url(parts[1]!) },
+      {
+        name: "AES-GCM",
+        iv: fromBase64Url(parts[1]!),
+        ...(bound ? { additionalData: boundKeyAad(context) } : {}),
+      },
       kek,
       fromBase64Url(parts[2]!),
     );

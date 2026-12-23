@@ -28,7 +28,7 @@ async function account() {
   const phone = await bootstrap("phone");
   const pass = passphrase();
   const client = clientFor(owner);
-  const { vaultKey } = await unlockVault(client, pass, owner.kdfSalt, null, true);
+  const { vaultKey } = await unlockVault(client, pass, owner, true);
   const ring = ringOf(vaultKey, 0);
   const holder = (creds: Credentials) => ({ account: creds.userId, deviceId: creds.deviceId, ring });
   return { owner, phone, pass, client, ring, holder };

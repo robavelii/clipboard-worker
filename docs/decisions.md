@@ -2145,3 +2145,24 @@ is left out and named afterwards; one revoked in between is dropped.
 **It says no by default.** The CLI asks before the passphrase and stops on
 anything but yes. That breaks a script that only set `CLIPSYNC_PASSPHRASE`; it
 has to add `--yes`, which is the point of asking.
+
+## 59. A wrapped key will name its account and epoch
+
+`k1.` seals the vault key under the passphrase and says nothing about which
+key it is. `k2.` is the same seal with the account id and the epoch as
+AES-GCM's associated data, so it opens only as the key it was made as.
+
+**This release reads `k2.` and still writes `k1.`.** An account has one wrapped
+key for all its devices, so the first `k2.` written would lock out any agent
+that can't read one, the next time it needs the passphrase. The web app
+updates with the server; agents update when a release is tagged. Writing
+starts one release later, and the server accepts both from now on.
+
+**Unlocking takes the account's details whole.** `unlockVault` is given the
+credentials, or the account id with a fresh `api.vaultKey()`, instead of the
+salt and the wrapped key one by one. The epoch has to come from the same
+answer as the key, and an object is harder to assemble wrongly.
+
+Trap: `k1.` stays readable, so a client can't yet tell a key of an earlier
+epoch from the current one. That needs `k1.` refused, which can follow only
+when no account has one left.

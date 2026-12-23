@@ -18,7 +18,7 @@ async function account() {
   const owner = await bootstrap("owner");
   const pass = `rekey test ${crypto.randomUUID()}`;
   const client = clientFor(owner);
-  const { vaultKey } = await unlockVault(client, pass, owner.kdfSalt, null, true);
+  const { vaultKey } = await unlockVault(client, pass, owner, true);
   const ring = ringOf(vaultKey, 0);
   /** Another device of the account, with a key of its own. */
   const join = async (name: string) => {
