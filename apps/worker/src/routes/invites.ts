@@ -16,7 +16,7 @@ import type {
   ClaimInviteResponse,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
-import { rateLimit } from "../limits";
+import { accountLimit, rateLimit } from "../limits";
 import { getUserById } from "../db";
 import { newId, sha256 } from "../ids";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
@@ -41,7 +41,7 @@ interface InviteRow {
 export const inviteRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
 
   /** Set-up device: publish a sealed vault key for one scan. */
-  .post("/", requireDevice, async (c) => {
+  .post("/", requireDevice, accountLimit("invite"), async (c) => {
     const body = await c.req.json<CreateInviteRequest>().catch(() => null);
     if (
       !body ||
