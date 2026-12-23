@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +36,51 @@ describe("installer scripts", () => {
     });
     expect(run.stdout + run.stderr).toBe("");
     expect(run.status).toBe(0);
+  });
+
+  // The documented command fetches the file from GitHub, where nobody fills it
+  // in. curl reads a local folder in place of the release, and the clipsync in
+  // it notes what it is asked to do.
+  it.skipIf(process.platform === "win32")("install.sh works as it is in the repository", () => {
+    const dir = mkdtempSync(join(tmpdir(), "clipsync-installer-"));
+    const run = (env: Record<string, string>) =>
+      spawnSync("sh", [join(scripts, "install.sh")], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH!, HOME: dir, CLIPSYNC_LINK: "0", ...env },
+      });
+    try {
+      mkdirSync(join(dir, "bin"));
+      const curl = join(dir, "bin", "curl");
+      writeFileSync(curl, "#!/bin/sh\nexit 1\n");
+      chmodSync(curl, 0o755);
+      const offline = run({ PATH: `${join(dir, "bin")}:${process.env.PATH}` });
+      expect(offline.stderr).toContain("https://github.com/robavelii/clipboard-worker/releases/latest/download/clipsync-");
+
+      const program = join(dir, "clipsync");
+      writeFileSync(program, '#!/bin/sh\n[ "$1" = status ] && echo "Not configured"\nexit 0\n');
+      chmodSync(program, 0o755);
+      const target = `${process.platform}-${process.arch}`;
+      execFileSync("tar", ["-czf", join(dir, `clipsync-${target}.tar.gz`), "-C", dir, "clipsync"]);
+      const sum = createHash("sha256").update(readFileSync(join(dir, `clipsync-${target}.tar.gz`))).digest("hex");
+      writeFileSync(join(dir, "SHA256SUMS"), `${sum}  clipsync-${target}.tar.gz\n`);
+      const base = { CLIPSYNC_DOWNLOAD_BASE: `file://${dir}` };
+      expect(run(base).stdout).toContain("clipsync link --url https://clip.rfh.et`");
+      expect(run({ ...base, CLIPSYNC_URL: "https://clip.example.org" }).stdout).toContain(
+        "clipsync link --url https://clip.example.org`",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!has("pwsh"))("install.ps1 works as it is in the repository", { timeout: 60_000 }, () => {
+    const script = join(scripts, "install.ps1");
+    const fetches = "function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing) throw \"fetch $Uri\" }; . $env:INSTALL_PS1";
+    const run = spawnSync("pwsh", ["-NoProfile", "-Command", fetches], {
+      encoding: "utf8",
+      env: { ...process.env, INSTALL_PS1: script },
+    });
+    expect(run.stdout + run.stderr).toContain("fetch https://github.com/robavelii/clipboard-worker/releases/latest/download/clipsync-windows-x64.zip");
   });
 
   it("keep both placeholders the Worker fills in", () => {

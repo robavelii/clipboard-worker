@@ -6,7 +6,8 @@ description: Make an account, sync your first computer, then add your phone. Abo
 # Quick start
 
 These steps use the hosted server at `https://clip.rfh.et`. On your own
-server, use its address instead; [Self-hosting](self-host.md) covers setting one up.
+server, use its address instead, and its `/install.sh` or `/install.ps1` in place
+of the installers on GitHub; [Self-hosting](self-host.md) covers setting one up.
 
 ## 1. Make an account
 
@@ -30,11 +31,13 @@ The browser you signed up in is now your first device.
 On the computer, run the installer for its system:
 
 ```bash
-curl -fsSL https://clip.rfh.et/install.sh | sh        # Linux, macOS
+# Linux, macOS
+curl -fsSL https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.sh | sh
 ```
 
 ```powershell
-irm https://clip.rfh.et/install.ps1 | iex             # Windows, in PowerShell
+# Windows, in PowerShell
+irm https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.ps1 | iex
 ```
 
 It downloads the `clipsync` agent, checks it against the release's checksums,
