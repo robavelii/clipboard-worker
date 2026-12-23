@@ -24,7 +24,7 @@ import {
   parseLinkUrl,
 } from "@clipsync/client/link";
 import { createLinkKeypair } from "@clipsync/crypto";
-import { encryptText, decryptText, dedupeHash, vaultKeysFrom } from "@clipsync/crypto";
+import { dedupeHash, openClip, sealClip, vaultKeysFrom, type VaultKeys } from "@clipsync/crypto";
 import { authHashOf, generateRecoveryKey, openVault, wrapVaultKey } from "@clipsync/crypto";
 import { generateDeviceKeypair, openVaultKeyForDevice } from "@clipsync/crypto";
 import {
@@ -68,6 +68,17 @@ let pass = 0, fail = 0;
 function check(name: string, ok: boolean, detail = "") {
   if (ok) { pass++; console.log(`  PASS  ${name}`); }
   else { fail++; console.log(`  FAIL  ${name} ${detail}`); }
+}
+
+/** `text` as the device in `who` seals it: a v2 envelope naming it and now. */
+function sealFor(who: { userId: string; deviceId: string }, keys: VaultKeys, text: string): Promise<string> {
+  const header = { device: who.deviceId, copiedAt: Date.now(), type: "text" } as const;
+  return sealClip(keys, who.userId, header, new TextEncoder().encode(text));
+}
+
+/** What an envelope in `account` says. Throws if `keys` don't open it. */
+async function openText(account: string, keys: VaultKeys, envelope: string): Promise<string> {
+  return new TextDecoder().decode((await openClip(keys, account, envelope)).payload);
 }
 
 async function expectStatus(name: string, fn: () => Promise<unknown>, status: number) {
@@ -121,7 +132,7 @@ console.log("\n--- clips ---");
 const keys = await vaultKeysFrom(vaultKey, pc.kdfSalt);
 const TEXT = `docker compose up -d # ${RUN}`;
 const created = await pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: await encryptText(keys, TEXT),
+  type: "text", envelope: await sealFor(pc, keys, TEXT),
   contentHash: await dedupeHash(keys, TEXT), size: Buffer.byteLength(TEXT),
 });
 check("clip created", !created.deduped && created.id.startsWith("clip_"));
@@ -132,17 +143,17 @@ check("stored payload is ciphertext",
   !JSON.stringify(listed.clips[0]).includes(TEXT),
   "plaintext leaked into the API response!");
 check("clip decrypts to the original",
-  (await decryptText(keys, listed.clips[0]!.envelope)) === TEXT);
+  (await openText(pc.userId, keys, listed.clips[0]!.envelope)) === TEXT);
 
 const again = await pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: await encryptText(keys, TEXT),
+  type: "text", envelope: await sealFor(pc, keys, TEXT),
   contentHash: await dedupeHash(keys, TEXT), size: Buffer.byteLength(TEXT),
 });
 check("repeat of newest clip is deduped", again.deduped && again.id === created.id);
 
 const other = `git reset --soft HEAD~1 # ${RUN}`;
 const otherClip = await pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: await encryptText(keys, other),
+  type: "text", envelope: await sealFor(pc, keys, other),
   contentHash: await dedupeHash(keys, other), size: Buffer.byteLength(other),
 });
 check("different content is not deduped", !otherClip.deduped);
@@ -150,7 +161,7 @@ check("different content is not deduped", !otherClip.deduped);
 /** Re-send existing plaintext, as `clipsync copy` effectively does. */
 async function recopy(text: string) {
   return pcApi.createClip({ keyEpoch: EPOCH,
-    type: "text", envelope: await encryptText(keys, text),
+    type: "text", envelope: await sealFor(pc, keys, text),
     contentHash: await dedupeHash(keys, text), size: Buffer.byteLength(text),
   });
 }
@@ -196,7 +207,7 @@ await pcApi.pinClip(otherClip.id, false);
 await recopy(TEXT);
 
 await expectStatus("oversized envelope is refused", () => pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: "v1.aaaa." + "A".repeat(MAX_ENVELOPE_BYTES),
+  type: "text", envelope: "v2.aaaa." + "A".repeat(MAX_ENVELOPE_BYTES),
   contentHash: "x", size: 1,
 }), 413);
 
@@ -223,7 +234,7 @@ check("paired device unwraps the same vault key", laptopVault.vaultKey === vault
 const laptopKeys = await vaultKeysFrom(laptopVault.vaultKey, laptop.kdfSalt);
 const fromLaptop = await laptopApi.listClips(50);
 check("paired device decrypts existing history",
-  (await decryptText(laptopKeys,
+  (await openText(pc.userId, laptopKeys,
     fromLaptop.clips.find((c) => c.id === created.id)!.envelope)) === TEXT);
 
 /** Polls until `predicate` holds, rather than sleeping a fixed interval. */
@@ -250,7 +261,7 @@ check("server sends a ready frame", received[0]?.type === "ready");
 
 const SYNCED = `npm install hono # ${RUN}`;
 await pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: await encryptText(keys, SYNCED),
+  type: "text", envelope: await sealFor(pc, keys, SYNCED),
   contentHash: await dedupeHash(keys, SYNCED), size: Buffer.byteLength(SYNCED),
 });
 await waitFor(() =>
@@ -261,7 +272,7 @@ const pushed = received.find(
 check("laptop receives the clip pushed by the pc", Boolean(pushed));
 if (pushed && (pushed.type === "clip.created" || pushed.type === "clip.bumped")) {
   check("pushed clip decrypts on the laptop",
-    (await decryptText(laptopKeys, pushed.clip.envelope)) === SYNCED);
+    (await openText(pc.userId, laptopKeys, pushed.clip.envelope)) === SYNCED);
   check("event names the originating device", pushed.origin === pc.deviceId);
 }
 
@@ -311,7 +322,7 @@ const linkedApi = new ApiClient(BASE, linked.credentials.token);
 const linkedKeys = await vaultKeysFrom(linked.vaultKey, linked.credentials.kdfSalt);
 const linkedHistory = await linkedApi.listClips(50);
 check("linked device decrypts existing history",
-  (await decryptText(linkedKeys,
+  (await openText(pc.userId, linkedKeys,
     linkedHistory.clips.find((c) => c.id === created.id)!.envelope)) === TEXT);
 
 // The claim deletes the row, so a replay finds nothing.
@@ -355,7 +366,7 @@ const phoneApi = new ApiClient(BASE, phone.credentials.token);
 const phoneKeys = await vaultKeysFrom(phone.vaultKey, phone.credentials.kdfSalt);
 const phoneHistory = await phoneApi.listClips(50);
 check("scanning device decrypts existing history",
-  (await decryptText(phoneKeys,
+  (await openText(pc.userId, phoneKeys,
     phoneHistory.clips.find((c) => c.id === created.id)!.envelope)) === TEXT);
 
 let replayRefused = false;
@@ -409,7 +420,7 @@ const stillReadable = await pcApi.listClips(20);
 const rotatedKeys = await vaultKeysFrom(withNew.vaultKey, pc.kdfSalt);
 const readBack = await Promise.all(
   stillReadable.clips.map((c) =>
-    decryptText(rotatedKeys, c.envelope).catch(() => null)),
+    openText(pc.userId, rotatedKeys, c.envelope).catch(() => null)),
 );
 check("clips written before the change still decrypt", readBack.includes(TEXT),
   "rotation should re-wrap 32 bytes, not re-encrypt history");
@@ -464,7 +475,7 @@ check("the device is told it was revoked before the close",
 
 const AFTER_REVOKE = `clip made after revocation # ${RUN}`;
 await pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: await encryptText(keys, AFTER_REVOKE),
+  type: "text", envelope: await sealFor(pc, keys, AFTER_REVOKE),
   contentHash: await dedupeHash(keys, AFTER_REVOKE), size: Buffer.byteLength(AFTER_REVOKE),
 });
 await new Promise((r) => setTimeout(r, 500));
@@ -598,7 +609,7 @@ await waitFor(() => phoneReceived.some((m) => m.type === "ready"));
 
 const BEFORE_REKEY = `written before the re-key # ${RUN}`;
 const beforeRekey = await pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: await encryptText(keys, BEFORE_REKEY),
+  type: "text", envelope: await sealFor(pc, keys, BEFORE_REKEY),
   contentHash: await dedupeHash(keys, BEFORE_REKEY), size: Buffer.byteLength(BEFORE_REKEY),
 });
 
@@ -662,7 +673,7 @@ check("re-encryption is safe to run again", again2.reencrypted === 0);
 const bumpedAfter = await pcApi.createClip({
   keyEpoch: NEXT,
   type: "text",
-  envelope: await encryptText(newKeys.byEpoch.get(NEXT)!, BEFORE_REKEY),
+  envelope: await sealFor(pc, newKeys.byEpoch.get(NEXT)!, BEFORE_REKEY),
   contentHash: await dedupeHash(newKeys.byEpoch.get(NEXT)!, BEFORE_REKEY),
   size: Buffer.byteLength(BEFORE_REKEY),
 });
@@ -673,19 +684,19 @@ const AFTER_REKEY = `written after the re-key # ${RUN}`;
 const afterRekey = await pcApi.createClip({
   keyEpoch: NEXT,
   type: "text",
-  envelope: await encryptText(newKeys.byEpoch.get(NEXT)!, AFTER_REKEY),
+  envelope: await sealFor(pc, newKeys.byEpoch.get(NEXT)!, AFTER_REKEY),
   contentHash: await dedupeHash(newKeys.byEpoch.get(NEXT)!, AFTER_REKEY),
   size: Buffer.byteLength(AFTER_REKEY),
 });
 check("the revoked device's key opens nothing written since",
-  (await decryptText(laptopKeys, (await pcApi.getClip(afterRekey.id)).envelope)
+  (await openText(pc.userId, laptopKeys, (await pcApi.getClip(afterRekey.id)).envelope)
     .catch(() => null)) === null);
 
 let staleCode = "";
 try {
   await pcApi.createClip({
     keyEpoch: EPOCH,
-    type: "text", envelope: await encryptText(keys, `stale # ${RUN}`),
+    type: "text", envelope: await sealFor(pc, keys, `stale # ${RUN}`),
     contentHash: await dedupeHash(keys, `stale # ${RUN}`), size: 8,
   });
 } catch (e) { staleCode = e instanceof ApiRequestError ? e.code : String(e); }
@@ -771,7 +782,7 @@ const SECOND_TEXT = `the second account's clip # ${RUN}`;
 const secondKeys = await vaultKeysFrom(secondVault.vaultKey, second.kdfSalt);
 const secondClip = await secondApi.createClip({
   keyEpoch: 0, type: "text",
-  envelope: await encryptText(secondKeys, SECOND_TEXT),
+  envelope: await sealFor(second, secondKeys, SECOND_TEXT),
   contentHash: await dedupeHash(secondKeys, SECOND_TEXT),
   size: Buffer.byteLength(SECOND_TEXT),
 });
@@ -779,7 +790,7 @@ const exported = await secondApi.exportAccount();
 check("the export holds the account's clips, and only as ciphertext",
   exported.clips.some((c) => c.id === secondClip.id) &&
   !JSON.stringify(exported).includes(SECOND_TEXT) &&
-  (await decryptText(secondKeys, exported.clips.find((c) => c.id === secondClip.id)!.envelope)) === SECOND_TEXT);
+  (await openText(second.userId, secondKeys, exported.clips.find((c) => c.id === secondClip.id)!.envelope)) === SECOND_TEXT);
 await expectStatus("deleting needs the passphrase, not just the token", () => secondApi.deleteAccount({}), 400);
 await deleteAccountWithPassphrase(secondApi, RESET_PASS, second.kdfSalt);
 await expectStatus("the deleted account's device is gone", () => secondApi.me(), 401);
