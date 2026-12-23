@@ -60,6 +60,8 @@ export async function ecdhAesKey(
   privateKey: CryptoKey,
   peerPublicKey: string,
   info: string,
+  /** A secret both sides hold besides their keys; without it the keys differ. */
+  salt: Uint8Array<ArrayBuffer> = new Uint8Array(0),
 ): Promise<CryptoKey> {
   const peer = await importEcdhPublicKey(peerPublicKey);
 
@@ -82,7 +84,7 @@ export async function ecdhAesKey(
     {
       name: "HKDF",
       hash: "SHA-256",
-      salt: new Uint8Array(0),
+      salt,
       info: new TextEncoder().encode(info),
     },
     material,

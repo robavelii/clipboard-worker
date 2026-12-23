@@ -475,9 +475,10 @@ async function cmdPair(
 /**
  * Join an existing account without typing the passphrase.
  *
- * Shows a QR containing this device's ephemeral public key. An already-set-up
- * device scans or pastes it, checks the fingerprint, and seals the passphrase
- * back. The server relays ciphertext it cannot open.
+ * Shows a QR containing this device's ephemeral public key and a one-time
+ * secret. An already-set-up device scans or pastes it, checks the fingerprint,
+ * and seals the vault key back with both. The server relays ciphertext it
+ * cannot open, or make.
  */
 async function cmdLink(opts: { url?: string; name?: string }): Promise<void> {
   const baseUrl = opts.url ?? (await ask("Worker URL: "));
@@ -567,19 +568,21 @@ async function cmdApprove(target: string | undefined): Promise<void> {
   const parsed = parseLinkUrl(target);
   if (!parsed) {
     throw new Error(
-      "that does not look like a link URL -- paste the whole https://…/link#… line",
+      "that is not a whole link URL -- paste all of the https://…/link#… line",
     );
   }
 
   const status = await inspectLink(config.baseUrl, config.token, parsed.linkId);
-  const fp = await fingerprint(parsed.publicKey);
+  const fp = await fingerprint(parsed.publicKey, parsed.secret);
 
   console.log(`\nDevice requesting access:`);
   console.log(`  name        ${status.deviceName}`);
   console.log(`  platform    ${status.platform}`);
   console.log(`  code        ${fp}`);
   console.log(
-    `\nApprove only if that code matches the one shown on the other device.`,
+    "\nThe name is only what that device calls itself. Approve it if it is in front\n" +
+      "of you and shows the same code. If someone sent you this link, say no: approving\n" +
+      "lets that device read your whole clipboard history.\n",
   );
 
   const answer = await ask("Approve? [y/N] ");
@@ -591,8 +594,7 @@ async function cmdApprove(target: string | undefined): Promise<void> {
   const { deviceName } = await approveLink(
     config.baseUrl,
     config.token,
-    parsed.linkId,
-    parsed.publicKey,
+    parsed,
     currentKey((await freshRing(config, api)).ring),
   );
   console.log(`Approved "${deviceName}". It can start syncing now.`);

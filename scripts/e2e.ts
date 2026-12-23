@@ -296,7 +296,7 @@ console.log("\n--- device linking (QR handshake) ---");
 const pending = await beginLink(BASE, "linked-laptop", "linux");
 check("link url carries the public key out of band",
   parseLinkUrl(pending.url)?.publicKey === pending.keypair.publicKey);
-check("fingerprint is human-checkable", /^\d{3}-\d{3}$/.test(pending.fingerprint));
+check("fingerprint is human-checkable", /^\d{4}-\d{4}-\d{4}$/.test(pending.fingerprint));
 
 const parsed = parseLinkUrl(pending.url)!;
 
@@ -304,13 +304,13 @@ const parsed = parseLinkUrl(pending.url)!;
 const impostor = await createLinkKeypair();
 let refused = false;
 try {
-  await approveLink(BASE, pc.token, parsed.linkId, impostor.publicKey, vaultKey);
+  await approveLink(BASE, pc.token, { ...parsed, publicKey: impostor.publicKey }, vaultKey);
 } catch {
   refused = true;
 }
 check("approver refuses a key that does not match the scanned one", refused);
 
-const approvalDone = approveLink(BASE, pc.token, parsed.linkId, parsed.publicKey, vaultKey);
+const approvalDone = approveLink(BASE, pc.token, parsed, vaultKey);
 const [, linked] = await Promise.all([approvalDone, awaitApproval(BASE, pending)]);
 
 check("linked device receives working credentials", Boolean(linked.credentials.token));

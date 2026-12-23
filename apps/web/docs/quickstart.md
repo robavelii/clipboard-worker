@@ -37,8 +37,8 @@ irm https://clip.rfh.et/install.ps1 | iex             # Windows, in PowerShell
 ```
 
 It downloads the `clipsync` agent, checks it against the release's checksums,
-and prints a QR code, a link and a six-digit code. In the web app you already
-have open, open that link (or scan the QR), check the six digits match, and
+and prints a QR code, a link and a twelve-digit code. In the web app you already
+have open, open that link (or scan the QR), check the code matches, and
 choose **Approve**.
 
 The agent then starts in the background and at every login. Copy something

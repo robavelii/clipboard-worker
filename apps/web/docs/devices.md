@@ -47,8 +47,8 @@ clipsync link --url https://clip.rfh.et
 ```
 
 The one-line installer runs this for you. It prints a QR, a link and a
-six-digit code. On a device you already use, open the link (or scan the QR)
-and check that the six digits match on both screens before you approve it.
+twelve-digit code. On a device you already use, open the link (or scan the QR)
+and check that the code matches on both screens before you approve it.
 From another computer with the agent:
 
 ```bash
@@ -58,9 +58,14 @@ clipsync approve 'https://clip.rfh.et/link#…'
 Once approved, the new computer is enrolled and its agent starts.
 
 > [!WARNING]
-> If the six digits differ, do not approve. Matching digits prove the new
-> computer's key reached you unchanged. A mismatch means something in between
-> swapped it.
+> Approve only a device that is in front of you. If someone sends you a link,
+> don't: approving lets their device read your whole clipboard history. And if
+> the codes differ, do not approve: something in between swapped the key.
+
+A computer on an older release shows six digits, and so does the approval.
+Going the other way, a new computer needs an up-to-date device to approve it:
+an older agent says the key doesn't match. Update that one, or approve from
+the web app.
 
 The new computer makes a throwaway key pair; the approving device seals the
 vault key to it. The server relays ciphertext it cannot open. Link requests

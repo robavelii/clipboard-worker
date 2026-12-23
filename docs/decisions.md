@@ -2097,3 +2097,35 @@ Traps:
   so the request names the epoch and the server keeps only the current one's.
 - A recovery key made before this has no voucher, and devices must not add one
   later. Making a new recovery key gives it one.
+
+## 57. A link carries a secret as well as a key
+
+The approving device has always known whose key it seals to, because the key
+comes to it in the link (§10). The joining device now gets the same assurance
+in return. It puts a random 128-bit secret in its link, next to the key, and
+the approval is sealed with a key derived from both. Only a device that read
+the link can make an approval it accepts.
+
+**The secret is HKDF's salt, under a new prefix.** `l2.` differs from `l1.`
+only in the salt and the info string. The joining device made the secret, so
+it knows it must see `l2.` and opens nothing else.
+
+**An approver still accepts a link without one.** The device that made it runs
+an older release and would not understand `l2.`. Nothing is lost by it: the
+check belongs to the joining device, and that one has none to make.
+
+**The code is twelve digits, over the key and the secret.** Six was short for
+something a person compares once. A link without a secret still gets six,
+because that is what the older device has on its screen.
+
+**The approval says what it gives away.** A link looks the same whoever sends
+it, and the device's name is whatever that device says. So the page and the
+CLI say to approve only a device in front of you.
+
+Traps:
+- An older agent can't approve a new device: it reads the key and the secret
+  as one key and refuses. The server can't be asked whether the approver is
+  new enough, since the secret is there so that the server need not be taken at
+  its word. The web app updates with the server, so approving there works.
+- A link cut short in copying must not pass for an older one, which would end
+  in a refusal on the other device. `parseLinkUrl` checks each part's length.
