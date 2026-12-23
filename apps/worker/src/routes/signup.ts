@@ -31,6 +31,7 @@ import type {
 import { clientAddress, rateLimit } from "../limits";
 import { newId, sha256, timingSafeEqual } from "../ids";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
+import { openUser, provesPassphrase } from "../at-rest";
 import type { UserRow } from "../db";
 import { forgetSignIns, maySignIn } from "../signin-attempts";
 
@@ -220,11 +221,11 @@ export const signinRoutes = new Hono<{ Bindings: Env }>()
       throw new HTTPException(429, { message: "too many sign-ins tried for this address -- try again within the hour" });
     }
 
-    const user = await c.env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<UserRow>();
-    const proof = await sha256(body.authProof);
-    if (!user?.auth_hash || !timingSafeEqual(proof, user.auth_hash)) {
+    const row = await c.env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<UserRow>();
+    if (!row || !(await provesPassphrase(c.env, row, body.authProof))) {
       throw new HTTPException(403, { message: "the email or the passphrase is wrong" });
     }
+    const user = await openUser(c.env, row);
 
     await forgetSignIns(c.env.DB, email);
     const { deviceId, token } = await createDevice(c.env.DB, user.id, deviceName, platform);

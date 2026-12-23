@@ -1,2 +1,4 @@
 # Copy to .dev.vars for local development.
 ADMIN_SECRET="pick-a-long-random-string"
+# Optional: protects passphrases if the database is copied. `openssl rand -base64 32`
+#AT_REST_KEY=

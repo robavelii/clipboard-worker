@@ -23,6 +23,7 @@ import type {
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
 import { clientAddress, rateLimit } from "../limits";
+import { openUser } from "../at-rest";
 import type { UserRow } from "../db";
 import { newId, newToken, sha256 } from "../ids";
 import { expireLinkRequests } from "../purge";
@@ -244,18 +245,19 @@ export const linkRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
 
     // Until now no list showed this device, so revoking the approver or
     // re-keying could not have dealt with it. Either one voids the approval.
-    const user = await c.env.DB.prepare(
+    const approver = await c.env.DB.prepare(
       `SELECT u.* FROM devices d JOIN users u ON u.id = d.user_id
         WHERE d.id = ? AND d.revoked_at IS NULL AND u.key_epoch = ?`,
     )
       .bind(row.approved_by, row.approved_epoch)
       .first<UserRow>();
-    if (!user) {
+    if (!approver) {
       throw new HTTPException(409, {
         message:
           "that approval no longer stands: the device that gave it was signed out, or the vault was re-keyed -- start a new link",
       });
     }
+    const user = await openUser(c.env, approver);
     const { deviceId, token } = await createDevice(c.env.DB, user.id, row.device_name, assertPlatform(row.platform));
 
     return c.json<LinkClaimResponse>({

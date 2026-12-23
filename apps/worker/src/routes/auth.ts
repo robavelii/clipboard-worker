@@ -96,7 +96,7 @@ export const authRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const name = assertDeviceName(body.deviceName);
     const platform = assertPlatform(body.platform);
 
-    let user = await adminUser(c.env.DB);
+    let user = await adminUser(c.env);
     const createdAccount = !user;
     if (!user) {
       // Generated once, never rotated: rotating it would orphan every clip
@@ -108,7 +108,7 @@ export const authRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       )
         .bind(newId("usr"), randomSalt(), Date.now())
         .run();
-      user = await adminUser(c.env.DB);
+      user = await adminUser(c.env);
       if (!user) throw new HTTPException(500, { message: "could not create the account" });
     }
 
@@ -132,7 +132,7 @@ export const authRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
 
   .get("/me", requireDevice, async (c) => {
     const device = c.var.device;
-    const user = await getUserById(c.env.DB, device.userId);
+    const user = await getUserById(c.env, device.userId);
     if (!user) throw new HTTPException(500, { message: "account missing" });
 
     return c.json<WhoAmI>({

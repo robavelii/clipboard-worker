@@ -2272,3 +2272,42 @@ normally given. An IPv4 address written as IPv6 counts as the IPv4 one.
 
 **Deletion codes: five a day.** Each allows five guesses. The passphrase
 confirms a deletion too, so running out never leaves the owner without a way.
+
+## 64. A secret outside the database protects passphrases in it
+
+Two columns can check a guess at a passphrase: the wrapped vault key and the
+proof's hash. A stronger KDF makes each guess dearer. A secret the database
+doesn't hold leaves a copy of it with nothing to check against. With
+`AT_REST_KEY` set, the first is stored encrypted and the second as an HMAC. It
+does nothing against someone who also has the server's settings.
+
+**It is a setting, off until the operator makes a key.** Making one at first
+start, like the admin secret, would protect more servers. It would also mean
+that a server restored from its backups, which hold the database and the files,
+could sign nobody in, for want of a key nobody was told about. For the same
+reason it is not derived from `ADMIN_SECRET`: people change that one, and until
+now it cost them nothing.
+
+**It comes from the environment, not from a file in the data directory.** The
+directory is what people copy as a backup, and the key would go with it.
+
+**What is stored names the key.** A server started with another key, or none,
+answers 503 and says so. Otherwise every passphrase would seem to be wrong. The
+operator's reset (§50) and the recovery key (§48) read neither column, so both
+still work and are the way back from a lost key.
+
+**Each value is bound to its account**, so one account's can't be put in
+another's row.
+
+**Accounts from before the key are protected by the hourly purge**, or at start
+on the Node server, and work as they are until then: a proof is compared with
+both forms. The write is conditional on the row being as it was read, so it
+can't undo a passphrase changed in between. The Node server then rebuilds the
+file, because SQLite leaves what a write replaced in the file's free space.
+
+Trap: the key can't be changed, only lost and replaced, with a reset for every
+account. The name stored in each value leaves room for reading an old key
+beside a new one, if that is ever needed.
+
+Trap: a server from before this can't read what it stores. Going back to one
+after the key is set stops passphrases from working until it is updated again.
