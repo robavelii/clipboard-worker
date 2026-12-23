@@ -142,6 +142,18 @@ if they are `http` or `https`. On Cloudflare it also tells browsers to use HTTPS
 only; behind your own proxy, add `Strict-Transport-Security` there if everything
 else on that host is on HTTPS too.
 
+The web app builds to the same bytes every time, so what a server hands out can
+be compared with the source. A job on GitHub does that for `clip.rfh.et` every
+six hours. To do it yourself, for any server, check out the commit it runs:
+
+```bash
+npm ci && npm run build -w @clipsync/web
+node scripts/check-web.mjs https://clip.rfh.et
+```
+
+That catches a change made for everyone. It can't catch one served to a single
+person; the desktop agent doesn't depend on it.
+
 ## What is not protected
 
 - **The server's own code.** The web app's code comes from the server. If the
