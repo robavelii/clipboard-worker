@@ -146,7 +146,7 @@ a network you trust.
 On Ubuntu 22.04 or 24.04, `deploy/server/` in the repository sets a machine up
 in one go: Node and Caddy (each checked against its release's checksums), the
 server as `clipsync-server.service` on `127.0.0.1:8787`, a nightly backup, and
-a deploy user whose key can only run the deploy script:
+a deploy user whose key can only send a build to the deploy script:
 
 ```bash
 scp -r deploy/server host:clipsync-setup
