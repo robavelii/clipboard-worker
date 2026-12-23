@@ -16,7 +16,8 @@ passphrase.
 
 > [!IMPORTANT]
 > The passphrase is the only key to your history, and nothing on the server
-> can recover it. Choose one you will remember: a few unrelated words work well.
+> can recover it. Use the six words suggested, or your own if they are as hard to
+> guess, and save them in a password manager or on paper.
 
 Next you are shown a **recovery key** (`CSR1-…`). Write it down or keep it in
 a password manager. If you ever forget the passphrase, it is the way back in.

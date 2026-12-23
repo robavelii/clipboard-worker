@@ -167,7 +167,8 @@ else on that host is on HTTPS too.
   [an at-rest key](#the-at-rest-key), whoever steals the database can guess
   passphrases offline, and 600,000 rounds of PBKDF2 only slow that down.
   Someone who takes the server's settings as well as its database can guess
-  either way. Use a long passphrase: four or more random words, or one your
-  password manager makes.
+  either way. ClipSync suggests a strong passphrase and refuses weak new ones,
+  but doesn't stop an account from before that using what it has:
+  [change it](passphrase-and-recovery.md#changing-the-passphrase) if it's short.
 - **Older clips.** Clips stored before authenticated envelopes carry no header
   until a re-key re-encrypts them.

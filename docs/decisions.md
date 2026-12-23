@@ -2401,3 +2401,30 @@ The header was written at some moment between the question and the answer, so
 only a time outside those two counts. A slow answer, or a laptop that slept
 half way through one, is not a wrong clock. It needs nothing new from the
 server, so it works against one that hasn't been updated.
+
+## 68. A new passphrase is suggested, and a weak one refused
+
+The passphrase is what stands between a stolen database and the clips in it,
+and all that was asked of one was eight characters. Both places that make one,
+the web app and the CLI, now offer six random words first (66 bits, from the
+2048-word BIP39 list) and refuse anything zxcvbn thinks would take fewer than
+10^12 guesses. At 600,000 rounds of PBKDF2 that is some years of one graphics
+card. The account's own address counts as something a guesser would try.
+
+**Only clients can check.** The server never sees a passphrase, so somebody
+with their own client can still choose a bad one. That harms only them.
+
+**Only new passphrases are checked.** An account with a weak one must still
+open, so signing in, unlocking and `clipsync pair` accept anything. `pair` used
+to ask for its passphrase as if it were new, and no longer does. `clipsync
+login` may be making the account or joining it, and doesn't know until the
+server answers, so it checks then. A script can't be asked again, so there it
+checks first and stops before an account is made.
+
+**zxcvbn, not rules about digits and capitals**, which `Password1234!` passes.
+It is big (400 KB compressed) and old, but has no dependencies, and is loaded
+only when somebody chooses a passphrase. Its maintained successor is twice the
+size.
+
+The web app has no button to copy the suggestion. On a computer running the
+agent, it would be synced to every device and kept in history.

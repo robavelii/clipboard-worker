@@ -6,6 +6,7 @@ import { currentKey, readClip, ringKeysFrom, type VaultRing } from "@clipsync/cl
 import { changePassphrase } from "@clipsync/client/vault";
 import { DecryptError } from "@clipsync/crypto";
 import type { AccountPlan, BlobUsageResponse, Credentials, Device, WhoAmI } from "@clipsync/protocol";
+import { NewPassphrase, NONE_CHOSEN, passphraseProblem } from "./NewPassphrase";
 import { RecoveryPanel } from "./Recovery";
 import { cacheRing, isPersisted } from "./session";
 import { ago, bytes } from "./time";
@@ -109,14 +110,12 @@ function Passphrase({
   label,
   value,
   onChange,
-  autoComplete = "current-password",
   autoFocus,
 }: {
   id: string;
   label: string;
   value: string;
   onChange: (v: string) => void;
-  autoComplete?: string;
   autoFocus?: boolean;
 }) {
   return (
@@ -125,7 +124,7 @@ function Passphrase({
       <input
         id={id}
         type="password"
-        autoComplete={autoComplete}
+        autoComplete="current-password"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         autoFocus={autoFocus}
@@ -312,25 +311,24 @@ function SecuritySection({ api, creds, ring, onRing, rekeyFor }: Props & { rekey
 function ChangePassphrase({ api, creds }: { api: ApiClient; creds: Credentials }) {
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState("");
-  const [next, setNext] = useState("");
-  const [confirm, setConfirm] = useState("");
+  const [next, setNext] = useState(NONE_CHOSEN);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (next.length < 8) return setError("The new passphrase needs at least 8 characters.");
-    if (next !== confirm) return setError("The new passphrases don’t match.");
     setBusy(true);
     setError(null);
     try {
-      await changePassphrase(api, { account: creds.userId, kdfSalt: creds.kdfSalt }, current, next);
+      const { email } = await api.me();
+      const problem = await passphraseProblem(next, email ? [email] : []);
+      if (problem) return setError(problem);
+      await changePassphrase(api, { account: creds.userId, kdfSalt: creds.kdfSalt }, current, next.value);
       setDone(true);
       setOpen(false);
       setCurrent("");
-      setNext("");
-      setConfirm("");
+      setNext(NONE_CHOSEN);
     } catch (err) {
       setError(err instanceof DecryptError ? "That is not the current passphrase. Nothing was changed." : message(err));
     } finally {
@@ -348,8 +346,7 @@ function ChangePassphrase({ api, creds }: { api: ApiClient; creds: Credentials }
       ) : (
         <form className="form" onSubmit={(e) => void submit(e)}>
           <Passphrase id="pp-current" label="Current passphrase" value={current} onChange={setCurrent} autoFocus />
-          <Passphrase id="pp-new" label="New passphrase" value={next} onChange={setNext} autoComplete="new-password" />
-          <Passphrase id="pp-confirm" label="New passphrase, again" value={confirm} onChange={setConfirm} autoComplete="new-password" />
+          <NewPassphrase label="New passphrase" chosen={next} onChange={setNext} />
           {error && <p className="error">{error}</p>}
           <div className="row">
             <button type="submit" className="primary" disabled={busy}>

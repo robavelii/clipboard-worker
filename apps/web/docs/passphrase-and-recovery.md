@@ -21,6 +21,10 @@ In the web app: **Settings → Security → Change passphrase**. It asks for the
 current passphrase first. Your other devices carry on without doing anything,
 because they hold the vault key, not the passphrase.
 
+Both suggest a new one, six random words, and refuse one that would be easy to
+guess. That is checked only when a passphrase is chosen: one you already have
+keeps working.
+
 The server accepts a new wrapped key only with proof of the current passphrase.
 So a phone that joined by QR can read your clipboard, but it cannot change the
 passphrase and lock you out.

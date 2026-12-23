@@ -6,6 +6,7 @@ import { requestSignupCode, signIn, signUp, type Enrolled } from "@clipsync/clie
 import { recoverAccount } from "@clipsync/client/recovery";
 import type { Credentials } from "@clipsync/protocol";
 import type { VaultRing } from "@clipsync/client/ring";
+import { NewPassphrase, NONE_CHOSEN, passphraseProblem } from "./NewPassphrase";
 import { cacheEnrolmentKey, saveCredentials, unlockWithPassphrase } from "./session";
 
 type Way = "pair" | "signin" | "signup" | "recover";
@@ -174,8 +175,7 @@ function SignUpScreen({ onEnrolled }: { onEnrolled: () => void }) {
   }, []);
   const [code, setCode] = useState("");
   const [invite, setInvite] = useState("");
-  const [passphrase, setPassphrase] = useState("");
-  const [confirm, setConfirm] = useState("");
+  const [chosen, setChosen] = useState(NONE_CHOSEN);
   const [name, setName] = useState("Browser");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -196,17 +196,15 @@ function SignUpScreen({ onEnrolled }: { onEnrolled: () => void }) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (passphrase !== confirm) {
-      setError("The passphrases don’t match.");
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
+      const problem = await passphraseProblem(chosen, [email]);
+      if (problem) throw new Error(problem);
       const enrolled = await signUp({
         baseUrl: "",
         email,
-        passphrase,
+        passphrase: chosen.value,
         deviceName: name,
         platform: "web",
         ...(withInvite ? { invite } : { code }),
@@ -284,14 +282,7 @@ function SignUpScreen({ onEnrolled }: { onEnrolled: () => void }) {
           </label>
         </>
       )}
-      <label>
-        Encryption passphrase
-        <input type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} required />
-      </label>
-      <label>
-        Passphrase again
-        <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required />
-      </label>
+      <NewPassphrase label="Encryption passphrase" chosen={chosen} onChange={setChosen} />
       <label>
         Device name
         <input value={name} onChange={(e) => setName(e.target.value)} required />
@@ -348,8 +339,7 @@ export function RecoveryKeyCard({ recoveryKey, onDone }: { recoveryKey: string; 
 function RecoverScreen({ onEnrolled }: { onEnrolled: () => void }) {
   const [email, setEmail] = useState("");
   const [recoveryKey, setRecoveryKey] = useState("");
-  const [passphrase, setPassphrase] = useState("");
-  const [confirm, setConfirm] = useState("");
+  const [chosen, setChosen] = useState(NONE_CHOSEN);
   const [name, setName] = useState("Browser");
   const [revokeOthers, setRevokeOthers] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -357,19 +347,17 @@ function RecoverScreen({ onEnrolled }: { onEnrolled: () => void }) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (passphrase !== confirm) {
-      setError("The passphrases don’t match.");
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
+      const problem = await passphraseProblem(chosen, [email]);
+      if (problem) throw new Error(problem);
       keep(
         await recoverAccount({
           baseUrl: "",
           email,
           recoveryKey,
-          newPassphrase: passphrase,
+          newPassphrase: chosen.value,
           deviceName: name,
           platform: "web",
           revokeOtherDevices: revokeOthers,
@@ -404,14 +392,7 @@ function RecoverScreen({ onEnrolled }: { onEnrolled: () => void }) {
           required
         />
       </label>
-      <label>
-        New passphrase
-        <input type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} required />
-      </label>
-      <label>
-        New passphrase again
-        <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required />
-      </label>
+      <NewPassphrase label="New passphrase" chosen={chosen} onChange={setChosen} />
       <label>
         Device name
         <input value={name} onChange={(e) => setName(e.target.value)} required />
