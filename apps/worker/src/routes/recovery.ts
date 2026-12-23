@@ -32,6 +32,7 @@ import {
 } from "@clipsync/protocol";
 import type { AuthVars } from "../auth";
 import { KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, type UserRow, WRAPPED_KEY_PATTERN } from "../db";
+import { forgetSignIns } from "../signin-attempts";
 import { sha256, timingSafeEqual } from "../ids";
 import { rateLimit } from "../limits";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
@@ -195,7 +196,7 @@ export const recoveryRoutes = new Hono<{ Bindings: Env }>()
     // Guarded on the same proof and epoch, so a recovery key replaced or a
     // re-key landing meanwhile changes nothing.
     const reset = await c.env.DB.prepare(
-      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?, signin_failures = 0, signin_window = NULL
+      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?
         WHERE id = ? AND recovery_hash = ? AND key_epoch = ?`,
     )
       .bind(wrapped, body.authHash, user.id, user.recovery_hash, keyEpoch)
@@ -206,6 +207,7 @@ export const recoveryRoutes = new Hono<{ Bindings: Env }>()
         409,
       );
     }
+    await forgetSignIns(c.env.DB, email);
 
     if (body.revokeOtherDevices) {
       const { results } = await c.env.DB.prepare("SELECT id FROM devices WHERE user_id = ? AND revoked_at IS NULL")

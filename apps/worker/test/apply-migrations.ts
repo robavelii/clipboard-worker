@@ -26,6 +26,7 @@ beforeEach(async () => {
       "deletion_codes",
       "email_changes",
       "signup_invites",
+      "signin_attempts",
       "users",
     ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
   );

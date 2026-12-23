@@ -24,6 +24,7 @@ import {
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
 import { toClip, toDevice, type ClipRow, type DeviceRow, type UserRow, WRAPPED_KEY_PATTERN } from "../db";
+import { forgetSignIns } from "../signin-attempts";
 import { sha256, timingSafeEqual } from "../ids";
 import { deleteBlobs } from "../r2";
 import { accountRecoveryRoutes } from "./recovery";
@@ -93,7 +94,7 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     }
     const { userId, deviceName } = c.var.device;
     const reset = await c.env.DB.prepare(
-      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?, signin_failures = 0, signin_window = NULL
+      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?
         WHERE id = ? AND key_epoch = ? RETURNING email`,
     )
       .bind(wrapped, body.authHash, userId, body.keyEpoch)
@@ -104,6 +105,7 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         409,
       );
     }
+    if (reset.email) await forgetSignIns(c.env.DB, reset.email);
 
     if (c.env.MAILER && reset.email) {
       const mailer = c.env.MAILER;
@@ -214,15 +216,14 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
   /**
    * Mail a code to the address this account is to have (decisions §47).
    * The address is not set until PUT /email brings the code back with the
-   * passphrase's proof.
+   * passphrase's proof, and only then is anyone told that another account
+   * has it (§62).
    */
   .post("/email/code", async (c) => {
     if (!c.env.MAILER) throw new HTTPException(503, { message: "this server has no mail set up" });
     const body = await c.req.json<{ email?: unknown }>().catch(() => ({}) as { email?: unknown });
     const email = requireEmail(body.email);
     const userId = c.var.device.userId;
-    const taken = await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ? AND id != ?").bind(email, userId).first();
-    if (taken) throw new HTTPException(409, { message: "another account already uses this address" });
 
     const code = sixDigits();
     const now = Date.now();

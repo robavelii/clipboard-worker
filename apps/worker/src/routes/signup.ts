@@ -28,17 +28,16 @@ import type {
   SignupInfo,
   SignupRequest,
 } from "@clipsync/protocol";
-import { rateLimit } from "../limits";
+import { clientAddress, rateLimit } from "../limits";
 import { newId, sha256, timingSafeEqual } from "../ids";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
 import type { UserRow } from "../db";
+import { forgetSignIns, maySignIn } from "../signin-attempts";
 
 const CODE_TTL_MS = 15 * 60 * 1000;
 const CODE_ATTEMPTS = 5;
 const RESEND_AFTER_MS = 60 * 1000;
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const SIGNIN_FAILURES = 10;
-const SIGNIN_WINDOW_MS = 60 * 60 * 1000;
 
 /** An address as stored: trimmed and lowercased; null if it isn't one. */
 export function normaliseEmail(value: unknown): string | null {
@@ -140,15 +139,23 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
     const platform = assertPlatform(body.platform);
     const now = Date.now();
 
-    const taken = await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ?").bind(email).first();
-    if (taken) throw new HTTPException(409, { message: "this email already has an account -- sign in instead" });
+    const taken = () => new HTTPException(409, { message: "this email already has an account -- sign in instead" });
+    const hasAccount = () => c.env.DB.prepare("SELECT 1 FROM users WHERE email = ?").bind(email).first();
 
+    // Only someone who reads the address's mail, or whom the admin invited, is
+    // told it has an account (decisions §62).
     if (typeof body.invite === "string" && body.invite) {
+      const codeHash = await sha256(body.invite.trim().toUpperCase());
+      const valid = await c.env.DB.prepare("SELECT 1 FROM signup_invites WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?")
+        .bind(codeHash, now)
+        .first();
+      // Before the invite is used up, so it still works for another address.
+      if (valid && (await hasAccount())) throw taken();
       const claimed = await c.env.DB.prepare(
         `UPDATE signup_invites SET used_at = ?1
           WHERE code_hash = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING code_hash`,
       )
-        .bind(now, await sha256(body.invite.trim().toUpperCase()))
+        .bind(now, codeHash)
         .first();
       if (!claimed) throw new HTTPException(400, { message: "invite is invalid, expired or already used" });
     } else if (typeof body.code === "string" && body.code) {
@@ -164,6 +171,7 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
         throw new HTTPException(400, { message: "code is wrong or expired -- ask for a new one" });
       }
       await c.env.DB.prepare("DELETE FROM email_codes WHERE email = ?").bind(email).run();
+      if (await hasAccount()) throw taken();
     } else {
       throw new HTTPException(400, { message: "a code from the email, or an invite, is required" });
     }
@@ -175,7 +183,7 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
     )
       .bind(user.id, user.kdf_salt, now, email, c.env.SIGNUP_PLAN || "free", email)
       .run();
-    if (!inserted.meta.changes) throw new HTTPException(409, { message: "this email already has an account -- sign in instead" });
+    if (!inserted.meta.changes) throw taken();
 
     const { deviceId, token } = await createDevice(c.env.DB, user.id, deviceName, platform);
     return c.json<Credentials>({
@@ -208,31 +216,17 @@ export const signinRoutes = new Hono<{ Bindings: Env }>()
     const email = requireEmail(body.email);
     const deviceName = assertDeviceName(body.deviceName);
     const platform = assertPlatform(body.platform);
-    const now = Date.now();
-
-    const user = await c.env.DB.prepare("SELECT * FROM users WHERE email = ?")
-      .bind(email)
-      .first<UserRow & { signin_failures: number; signin_window: number | null }>();
-    const windowOpen = user?.signin_window !== null && user?.signin_window !== undefined && user.signin_window > now - SIGNIN_WINDOW_MS;
-    if (user && windowOpen && user.signin_failures >= SIGNIN_FAILURES) {
-      throw new HTTPException(429, { message: "too many failed sign-ins for this account -- try again within the hour" });
+    if (!(await maySignIn(c.env.DB, email, clientAddress(c.req) ?? "local", Date.now()))) {
+      throw new HTTPException(429, { message: "too many sign-ins tried for this address -- try again within the hour" });
     }
 
+    const user = await c.env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<UserRow>();
     const proof = await sha256(body.authProof);
-    if (!user || !user.auth_hash || !timingSafeEqual(proof, user.auth_hash)) {
-      if (user) {
-        await c.env.DB.prepare(
-          `UPDATE users SET signin_failures = CASE WHEN signin_window > ?2 THEN signin_failures + 1 ELSE 1 END,
-                            signin_window = CASE WHEN signin_window > ?2 THEN signin_window ELSE ?1 END
-            WHERE id = ?3`,
-        )
-          .bind(now, now - SIGNIN_WINDOW_MS, user.id)
-          .run();
-      }
+    if (!user?.auth_hash || !timingSafeEqual(proof, user.auth_hash)) {
       throw new HTTPException(403, { message: "the email or the passphrase is wrong" });
     }
 
-    await c.env.DB.prepare("UPDATE users SET signin_failures = 0, signin_window = NULL WHERE id = ?").bind(user.id).run();
+    await forgetSignIns(c.env.DB, email);
     const { deviceId, token } = await createDevice(c.env.DB, user.id, deviceName, platform);
     return c.json<Credentials>({
       userId: user.id,

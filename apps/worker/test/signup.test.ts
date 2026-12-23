@@ -4,10 +4,12 @@
  * in-memory outbox (MAIL_MODE=outbox in vitest.config.ts).
  */
 
+import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { authHashOf, openVault } from "@clipsync/crypto";
 import type { BlobUsageResponse, Credentials, MintSignupInviteResponse, SigninSaltResponse } from "@clipsync/protocol";
 import { outbox } from "../src/mail";
+import { purgeExpired } from "../src/purge";
 import { ADMIN_SECRET, api, bootstrap } from "./helpers";
 
 const device = { deviceName: "phone", platform: "android" };
@@ -52,8 +54,8 @@ describe("signup by mailed code", () => {
     const usage = (await (await api("/api/blobs/usage", { token: creds.token })).json()) as BlobUsageResponse;
     expect(usage.account?.plan).toBe("free");
 
-    // The code works once, and the address now has an account.
-    expect((await api("/api/signup", { method: "POST", body: { email, code, ...device } })).status).toBe(409);
+    // The code works once.
+    expect((await api("/api/signup", { method: "POST", body: { email, code, ...device } })).status).toBe(400);
   });
 
   it("sends at most one mail a minute to an address", async () => {
@@ -142,5 +144,92 @@ describe("how this server takes new accounts", () => {
     expect(res.status).toBe(200);
     // The tests run with SIGNUP=open and mail kept in the outbox.
     expect(await res.json()).toEqual({ open: true });
+  });
+});
+
+/** Decisions §62. */
+describe("whether an address has an account", () => {
+  const PASS = `privacy test ${crypto.randomUUID()}`;
+  const address = () => `eve-${crypto.randomUUID()}@example.org`;
+  // With no address the per-minute limiter doesn't apply, only the limit tested here.
+  const guess = (email: string, ip?: string, authProof = "wrong") =>
+    api("/api/signin", { method: "POST", ip, body: { email, authProof, ...device } });
+  const answer = async (res: Response) => [res.status, await res.text()];
+
+  it("is not told by signup until the caller has the code mailed there", async () => {
+    const taken = address();
+    await accountWithVault(taken, PASS);
+    const signup = (email: string, code: string) => api("/api/signup", { method: "POST", body: { email, code, ...device } });
+    expect(await answer(await signup(taken, "000000"))).toEqual(await answer(await signup(address(), "000000")));
+
+    await api("/api/signup/email", { method: "POST", body: { email: taken } });
+    expect((await signup(taken, lastCodeFor(taken))).status).toBe(409);
+  });
+
+  it("is not told by an invite that isn't one, and a real one survives the mistake", async () => {
+    const taken = address();
+    await accountWithVault(taken, PASS);
+    const signup = (email: string, invite: string) => api("/api/signup", { method: "POST", body: { email, invite, ...device } });
+    expect((await signup(taken, "SIGNUP-NOPE")).status).toBe(400);
+    const invite = await mintInvite();
+    expect((await signup(taken, invite)).status).toBe(409);
+    expect((await signup(address(), invite)).status).toBe(200);
+  });
+
+  it("is not told by signing in, before the limit or past it", async () => {
+    const [taken, free] = [address(), address()];
+    await accountWithVault(taken, PASS);
+    for (let i = 0; i < 12; i++) {
+      const [a, b] = [await answer(await guess(taken)), await answer(await guess(free))];
+      expect(a).toEqual(b);
+      expect(a[0]).toBe(i < 10 ? 403 : 429);
+    }
+  });
+});
+
+describe("guessing a passphrase at sign-in", () => {
+  const PASS = `guess test ${crypto.randomUUID()}`;
+  // With no address the per-minute limiter doesn't apply, only the limit tested here.
+  const guess = (email: string, ip?: string, authProof = "wrong") =>
+    api("/api/signin", { method: "POST", ip, body: { email, authProof, ...device } });
+
+  it("does not lock out the owner, who is somewhere else", async () => {
+    const email = `fay-${crypto.randomUUID()}@example.org`;
+    const { authProof } = await openVault(PASS, (await accountWithVault(email, PASS)).kdfSalt);
+    for (let i = 0; i < 15; i++) await guess(email);
+    expect((await guess(email, undefined, authProof)).status).toBe(429);
+    expect((await guess(email, "198.51.100.3", authProof)).status).toBe(200);
+  });
+
+  it("is counted before it is judged, however many arrive at once", async () => {
+    const email = `gus-${crypto.randomUUID()}@example.org`;
+    await accountWithVault(email, PASS);
+    const statuses = (await Promise.all(Array.from({ length: 60 }, () => guess(email)))).map((r) => r.status);
+    expect(statuses.filter((s) => s === 403)).toHaveLength(10);
+  });
+
+  it("stops at a hundred an hour for one account, wherever they come from", async () => {
+    const email = `hal-${crypto.randomUUID()}@example.org`;
+    await accountWithVault(email, PASS);
+    for (const n of [1, 2]) expect((await guess(email, `203.0.113.${n}`)).status).toBe(403);
+    // Both counted in one place: move that count to just short of the limit.
+    const moved = await env.DB.prepare("UPDATE signin_attempts SET attempts = 99 WHERE attempts = 2").run();
+    expect(moved.meta.changes).toBe(1);
+    expect((await guess(email, "203.0.113.3")).status).toBe(403);
+    expect((await guess(email, "203.0.113.4")).status).toBe(429);
+  });
+
+  it("starts over after an hour, and nothing of it is kept", async () => {
+    const email = `ivy-${crypto.randomUUID()}@example.org`;
+    for (let i = 0; i < 11; i++) await guess(email);
+    expect((await guess(email)).status).toBe(429);
+    await env.DB.prepare("UPDATE signin_attempts SET window_start = window_start - 3600000").run();
+    expect((await guess(email)).status).toBe(403);
+
+    const kept = await env.DB.prepare("SELECT * FROM signin_attempts").all();
+    expect(kept.results.length).toBeGreaterThan(0);
+    expect(JSON.stringify(kept.results)).not.toContain("ivy-");
+    await purgeExpired(env, Date.now() + 3_600_001);
+    expect((await env.DB.prepare("SELECT * FROM signin_attempts").all()).results).toEqual([]);
   });
 });

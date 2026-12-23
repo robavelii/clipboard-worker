@@ -189,14 +189,23 @@ describe("the account's address", () => {
     expect(signin.status).toBe(200);
   });
 
-  it("tells the old address when it changes, and refuses one another account has", async () => {
+  it("refuses one another account has, but only to someone with the code mailed there", async () => {
+    const taken = `taken-${crypto.randomUUID()}@example.org`;
+    await account(taken);
+    const ada = await account(`ada-${crypto.randomUUID()}@example.org`);
+    const { authProof } = await openVault(PASSPHRASE, ada.kdfSalt);
+    const put = (code: string) => api("/api/account/email", { method: "PUT", token: ada.token, body: { email: taken, code, authProof } });
+
+    expect((await api("/api/account/email/code", { method: "POST", token: ada.token, body: { email: taken } })).status).toBe(202);
+    const code = codeFor(taken);
+    expect((await put(code === "000000" ? "111111" : "000000")).status).toBe(403);
+    expect((await put(code)).status).toBe(409);
+  });
+
+  it("tells the old address when it changes", async () => {
     const first = `old-${crypto.randomUUID()}@example.org`;
     const ada = await account(first);
-    const other = await account(`taken-${crypto.randomUUID()}@example.org`);
     const { authProof } = await openVault(PASSPHRASE, ada.kdfSalt);
-
-    const taken = await api("/api/auth/me", { token: other.token }).then((r) => r.json() as Promise<{ email: string }>);
-    expect((await api("/api/account/email/code", { method: "POST", token: ada.token, body: { email: taken.email } })).status).toBe(409);
 
     const next = `new-${crypto.randomUUID()}@example.org`;
     await api("/api/account/email/code", { method: "POST", token: ada.token, body: { email: next } });

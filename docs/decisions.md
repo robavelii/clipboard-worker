@@ -2218,3 +2218,30 @@ go in between; then the new device is told, and starts another link.
 
 Trap: the migration drops the old columns. An approval waiting at that moment
 is dropped with the device it made, and has to be linked again.
+
+## 62. Signing in and up don't say who has an account
+
+Both give the same answer for an address with an account and one without, until
+the caller has shown they read its mail or were invited.
+
+**Attempts are counted by address, in a table of their own.** An address with
+no account gets rows too. They hold hashes, not the addresses people tried,
+and the hourly purge drops them once the hour is over.
+
+**Two limits instead of one.** Ten an hour for an address from one client
+address, and a hundred from everywhere, so that someone else's wrong guesses
+don't easily keep the owner out. An attempt the first limit stops isn't counted
+towards the second. Devices already signed in are never affected.
+
+**An attempt is counted before it is judged**, in one statement, so the limit
+holds however many arrive together.
+
+**Signing up says "already has an account" only after a right code or a valid
+invite.** Whoever has the code reads that mailbox. Whoever has an invite was
+chosen by the admin, and the invite isn't used up by the mistake. Changing an
+account's address works the same way: the code goes out either way, and only
+bringing it back is answered with "another account already uses this address".
+
+Trap: `users.signin_failures` and `users.signin_window` are unused but still
+there. The old Worker runs for a moment after a migration, and dropping them
+would have stopped sign-in for that long.

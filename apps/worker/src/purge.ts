@@ -2,6 +2,7 @@
 
 import type { SyncEvent } from "@clipsync/protocol";
 import { deleteBlobs } from "./r2";
+import { SIGNIN_WINDOW_MS } from "./signin-attempts";
 
 /** An upload no clip adopted within this long was abandoned. */
 const ORPHAN_BLOB_MS = 60 * 60 * 1000;
@@ -38,6 +39,7 @@ export async function purgeExpired(env: Env, now: number): Promise<PurgeResult> 
     ).bind(now),
     expireLinkRequests(env.DB, now),
     env.DB.prepare("DELETE FROM invites WHERE expires_at < ?").bind(now),
+    env.DB.prepare("DELETE FROM signin_attempts WHERE window_start < ?").bind(now - SIGNIN_WINDOW_MS),
   ]);
 
   const deleted = (clips?.results ?? []) as { id: string; user_id: string }[];

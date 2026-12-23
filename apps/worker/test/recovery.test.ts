@@ -64,6 +64,10 @@ describe("the recovery key", () => {
   it("resets a forgotten passphrase, keeping the vault key and the other devices", async () => {
     const { email, pass, credentials, recoveryKey, vaultKey } = await newAccount();
     const fresh = passphrase();
+    // Someone who forgot it has usually guessed until sign-in stopped them.
+    for (let i = 0; i < 11; i++) {
+      await api("/api/signin", { method: "POST", body: { email, authProof: "wrong", deviceName: "phone", platform: "other" } });
+    }
 
     const recovered = await recoverAccount({
       baseUrl: BASE,
