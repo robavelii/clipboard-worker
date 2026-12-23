@@ -52,6 +52,21 @@ import {
 } from "@clipsync/protocol";
 
 const BASE = process.env.CLIPSYNC_URL ?? "http://127.0.0.1:8787";
+
+/**
+ * This run tries the passphrase more often than the ten times a minute an
+ * account may from one address (decisions §62). A server on this machine
+ * doesn't count that; one in a container sees an ordinary address and does,
+ * so the refused request is sent again a minute later.
+ */
+const send = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const res = await send(input, init);
+  if (res.status !== 429 || !(await res.clone().text()).includes("tries with the passphrase")) return res;
+  console.log("  ....  passphrase tries used up; going on in a minute");
+  await new Promise((r) => setTimeout(r, 61_000));
+  return send(input, init);
+};
 const ADMIN = process.env.CLIPSYNC_ADMIN_SECRET ?? "local-dev-admin-secret";
 const PASS = "correct horse battery staple";
 
