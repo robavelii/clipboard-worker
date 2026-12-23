@@ -110,8 +110,10 @@ passphrase.
 The endpoints anyone can call (first-account bootstrap, pairing, invite claims,
 and link requests) are rate-limited per client address. Pending
 link requests are capped per address, not globally, so no one can lock others
-out of linking. Sign-in stops accepting attempts for an hour after ten wrong
-ones. Don't count on the server to hide that an address has an account.
+out of linking. Sign-in takes ten attempts an hour for an email address from
+one client address, and a hundred from everywhere, whether or not the email
+address has an account. Signing up, or changing an account's address, says that
+one is taken only to someone who has the code mailed to it, or an invite.
 
 ## The web app
 
