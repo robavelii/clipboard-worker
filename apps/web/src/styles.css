@@ -447,6 +447,9 @@ kbd { display: inline-block; min-width: 1.6em; padding: 0 var(--space-2xs); bord
   user-select: all;
 }
 
+.suggested { display: grid; gap: var(--space-xs); }
+.suggested p { margin: 0; }
+
 .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2xs) var(--space-md); margin: 0; font-size: var(--text-sm); }
 .kv dt { color: var(--color-muted); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }

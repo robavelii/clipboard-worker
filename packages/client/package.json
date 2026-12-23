@@ -14,13 +14,19 @@
     "./account": "./src/account.ts",
     "./recovery": "./src/recovery.ts",
     "./live": "./src/live.ts",
-    "./clock": "./src/clock.ts"
+    "./clock": "./src/clock.ts",
+    "./passphrase": "./src/passphrase.ts"
   },
   "dependencies": {
+    "@clipsync/crypto": "*",
     "@clipsync/protocol": "*",
-    "@clipsync/crypto": "*"
+    "@scure/bip39": "^2.5.0",
+    "zxcvbn": "^4.4.2"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/zxcvbn": "^4.4.5"
   }
 }

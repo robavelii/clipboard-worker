@@ -9,6 +9,7 @@ import type { Credentials, Device, Platform } from "@clipsync/protocol";
 import { DecryptError } from "@clipsync/crypto";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
 import { clockWarning } from "@clipsync/client/clock";
+import { weakness } from "@clipsync/client/passphrase";
 import {
   approveLink,
   awaitApproval,
@@ -238,7 +239,7 @@ async function cmdSignup(opts: { url?: string; name?: string; email?: string; in
     console.log(`If ${email} can sign up here, a code is on its way to it.`);
     code = await ask("Code from the email: ");
   }
-  const passphrase = await askNewPassphrase();
+  const passphrase = await askNewPassphrase({ known: [email] });
 
   const { credentials, vaultKey, proofConflict, recoveryKey } = await signUp({
     baseUrl,
@@ -352,7 +353,7 @@ async function cmdRecover(opts: { url?: string; name?: string; email?: string; r
   const deviceName = opts.name ?? hostname();
   const recoveryKey = await askSecret("Recovery key: ");
   console.log("Choose a new passphrase.");
-  const newPassphrase = await askNewPassphrase();
+  const newPassphrase = await askNewPassphrase({ known: [email] });
 
   const { credentials, vaultKey } = await recoverAccount({
     baseUrl,
@@ -380,7 +381,7 @@ async function cmdLogin(opts: { url?: string; name?: string }): Promise<void> {
 
   const deviceName = opts.name ?? hostname();
   const adminSecret = await askSecret("Admin secret: ");
-  const passphrase = await askNewPassphrase();
+  let passphrase = await askNewPassphrase({ mayExist: true });
 
   const creds = await new ApiClient(baseUrl).bootstrap(
     adminSecret,
@@ -391,6 +392,12 @@ async function cmdLogin(opts: { url?: string; name?: string }): Promise<void> {
   const api = new ApiClient(baseUrl, creds.token);
   let unlocked;
   try {
+    // Only now is it known whether this passphrase is a new one.
+    const problem = creds.createdAccount ? await weakness(passphrase) : null;
+    if (problem) {
+      console.log(`This makes a new account. ${problem}`);
+      passphrase = await askNewPassphrase();
+    }
     unlocked = await unlockVault(
       api,
       passphrase,
@@ -440,7 +447,7 @@ async function cmdPair(
     "Enter the same passphrase you used on your other devices —\n" +
       "clips encrypted under a different one will not decrypt here.",
   );
-  const passphrase = await askNewPassphrase();
+  const passphrase = await askSecret("Passphrase: ");
 
   const creds = await new ApiClient(baseUrl).pair(
     code,
@@ -1093,7 +1100,8 @@ async function cmdPassphrase(): Promise<void> {
   // passphrase, so holding the vault key is not enough to change it.
   const current =
     process.env.CLIPSYNC_PASSPHRASE ?? (await askSecret("Current passphrase: "));
-  const next = await askNewPassphrase();
+  const { email } = await api.me();
+  const next = await askNewPassphrase({ known: email ? [email] : [] });
   try {
     await changePassphrase(api, { account: config.userId, kdfSalt: config.kdfSalt }, current, next);
   } catch (err) {
