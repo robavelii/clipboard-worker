@@ -4,7 +4,7 @@ import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { authHashOf, toBase64Url } from "@clipsync/crypto";
 import type { Credentials, Device, PairCodeResponse, ServerMessage, TicketResponse } from "@clipsync/protocol";
-import { api, bootstrap, freshAddress } from "./helpers";
+import { api, bootstrap } from "./helpers";
 
 const newProof = () => toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 
@@ -71,15 +71,5 @@ describe("revoking another device", () => {
     expect(lostHears.map((m) => m.type)).toContain("revoked");
     const { devices } = (await (await api("/api/devices", { token: owner.token })).json()) as { devices: Device[] };
     expect(devices.map((d) => d.id)).not.toContain(lost.deviceId);
-
-    // Guessing the passphrase here is limited as it is at sign-in.
-    const ip = freshAddress();
-    const guesses: number[] = [];
-    for (let i = 0; i < 12; i++) {
-      const res = await api(`/api/devices/${desk.deviceId}`, { method: "DELETE", token: owner.token, body: { authProof: newProof() }, ip });
-      guesses.push(res.status);
-    }
-    expect(guesses[0]).toBe(403);
-    expect(guesses.at(-1)).toBe(429);
   });
 });

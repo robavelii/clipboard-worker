@@ -12,7 +12,7 @@ import type {
   SetDeviceKeyRequest,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
-import { accountLimit, rateLimit } from "../limits";
+import { accountLimit, passphraseLimit, rateLimit } from "../limits";
 import { getUserById, KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, toDevice, type DeviceRow, type UserRow } from "../db";
 import { provesPassphrase } from "../at-rest";
 import { newPairCode, normalisePairCode, sha256 } from "../ids";
@@ -197,7 +197,7 @@ export const deviceRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
    * passphrase's proof, so that whoever has only a device's token can't sign
    * the owner's other devices out, and the ones left are told (decisions §65).
    */
-  .delete("/:id", requireDevice, rateLimit("UNAUTH_LIMIT", "device-revoke"), async (c) => {
+  .delete("/:id", requireDevice, passphraseLimit, async (c) => {
     const id = c.req.param("id");
     const { deviceId, deviceName, userId } = c.var.device;
     if (id === deviceId) {

@@ -2320,9 +2320,8 @@ after the key is set stops passphrases from working until it is updated again.
 ## 65. Revoking another device takes the passphrase
 
 A device's token could sign out every other device of the account. It now takes
-the passphrase's proof as well, with the same limit on attempts per address as
-sign-in. Signing out the device itself (`DELETE /api/devices/me`) still takes
-only its token.
+the passphrase's proof as well, within the limit on tries of §62. Signing out
+the device itself (`DELETE /api/devices/me`) still takes only its token.
 
 **An account with no proof registered is not asked for one**, because there is
 nothing to compare it with: one that has never set a passphrase, or one from
