@@ -48,6 +48,7 @@ import {
 import { changePassphrase, resetPassphraseAsAdmin, unlockVault } from "@clipsync/client/vault";
 import { Daemon, log } from "./daemon";
 import { mimeFor } from "./mime";
+import { printable, printableLines } from "./printable";
 import { receiveSettings, saveReceived } from "./receive";
 import { isSea, removeAsideBinaries, runningFile, selfCommand } from "./self";
 import { latestRelease, ReleaseWontRunError, updateTo } from "./update";
@@ -140,7 +141,7 @@ function relativeTime(ts: number | null): string {
 }
 
 function preview(text: string, width = 64): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+  const flat = printable(text.replace(/\s+/g, " ").trim());
   return flat.length > width ? `${flat.slice(0, width - 1)}…` : flat;
 }
 
@@ -571,8 +572,8 @@ async function cmdApprove(target: string | undefined): Promise<void> {
   const fp = await fingerprint(parsed.publicKey, parsed.secret);
 
   console.log(`\nDevice requesting access:`);
-  console.log(`  name        ${status.deviceName}`);
-  console.log(`  platform    ${status.platform}`);
+  console.log(`  name        ${printable(status.deviceName)}`);
+  console.log(`  platform    ${printable(status.platform)}`);
   console.log(`  code        ${fp}`);
   console.log(
     "\nThe name is only what that device calls itself. Approve it if it is in front\n" +
@@ -592,7 +593,7 @@ async function cmdApprove(target: string | undefined): Promise<void> {
     parsed,
     currentKey((await freshRing(config, api)).ring),
   );
-  console.log(`Approved "${deviceName}". It can start syncing now.`);
+  console.log(`Approved "${printable(deviceName)}". It can start syncing now.`);
 }
 
 async function cmdPairCode(): Promise<void> {
@@ -794,7 +795,7 @@ async function cmdHistory(limit: number, full = false): Promise<void> {
   }
 
   const { devices } = await api.devices();
-  const names = new Map(devices.map((d) => [d.id, d.name]));
+  const names = new Map(devices.map((d) => [d.id, printable(d.name)]));
 
   for (const clip of clips) {
     let text: string | null;
@@ -818,7 +819,7 @@ async function cmdHistory(limit: number, full = false): Promise<void> {
     } else if (full) {
       // The whole clip on its own lines, so long links stay intact and can be
       // selected straight from the terminal.
-      console.log(`${head}\n${text.replace(/^/gm, "    ")}\n`);
+      console.log(`${head}\n${printableLines(text).replace(/^/gm, "    ")}\n`);
     } else {
       // Use whatever the terminal has left after the header, not a fixed 64.
       const width = Math.max(32, (process.stdout.columns || 120) - head.length - 2);
@@ -896,7 +897,7 @@ async function cmdGet(id: string | undefined, output?: string): Promise<void> {
       target = `${safeName.slice(0, safeName.length - ext.length)} (${n})${ext}`;
     }
   }
-  console.log(`Saved ${meta.name} (${formatBytes(meta.size)}) to ${target}.`);
+  console.log(`Saved ${printable(meta.name)} (${formatBytes(meta.size)}) to ${printable(target)}.`);
 }
 
 function formatBytes(n: number): string {
@@ -913,7 +914,7 @@ async function cmdDevices(opts: { revoke?: string; rekey?: boolean; yes?: boolea
   if (opts.rename) {
     if (!opts.name) throw new Error("usage: clipsync devices --rename <id> <new name>");
     const { name } = await api.renameDevice(opts.rename, opts.name);
-    console.log(`Renamed ${opts.rename} to "${name}".`);
+    console.log(`Renamed ${opts.rename} to "${printable(name)}".`);
     return;
   }
 
@@ -938,7 +939,7 @@ async function cmdDevices(opts: { revoke?: string; rekey?: boolean; yes?: boolea
     // A device with no key registered would be left out of a re-key.
     const keyless = device.publicKey ? "" : " (no device key)";
     console.log(
-      `${marker}  ${device.name.padEnd(16)} ${device.platform.padEnd(8)} ` +
+      `${marker}  ${printable(device.name).padEnd(16)} ${printable(device.platform).padEnd(8)} ` +
         `seen ${relativeTime(device.lastSeen).padEnd(9)} ${device.id}${self}${keyless}`,
     );
   }
@@ -987,7 +988,7 @@ async function cmdRekey(opts: { finish?: boolean; yes?: boolean }): Promise<void
   const { receive, left } = rekeyRecipients(devices);
   const show = (d: Device) =>
     console.log(
-      `  ${d.name.padEnd(16)} ${d.platform.padEnd(8)} added ${new Date(d.createdAt).toLocaleDateString()}, ` +
+      `  ${printable(d.name).padEnd(16)} ${printable(d.platform).padEnd(8)} added ${new Date(d.createdAt).toLocaleDateString()}, ` +
         `seen ${relativeTime(d.lastSeen)}${d.id === config.deviceId ? " (this device)" : ""}`,
     );
   console.log("These devices get the new key:");
@@ -1032,7 +1033,7 @@ async function cmdRekey(opts: { finish?: boolean; yes?: boolean }): Promise<void
     console.log("\nThese devices did not get the new key.");
     console.log("They can read old clips but not new ones; enrol them again:");
     for (const device of result.unsealed) {
-      console.log(`  ${device.name} (${device.id})`);
+      console.log(`  ${printable(device.name)} (${device.id})`);
     }
   }
 }

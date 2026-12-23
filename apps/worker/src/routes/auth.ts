@@ -27,12 +27,18 @@ export function assertPlatform(value: unknown): Platform {
   return PLATFORMS.includes(value as Platform) ? (value as Platform) : "other";
 }
 
+/** Controls, and marks that reverse the text after them: no name needs one. */
+const UNPRINTABLE = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
+
 export function assertDeviceName(value: unknown): string {
   const name = typeof value === "string" ? value.trim() : "";
   if (!name || name.length > 64) {
     throw new HTTPException(400, {
       message: "deviceName must be 1-64 characters",
     });
+  }
+  if (UNPRINTABLE.test(name)) {
+    throw new HTTPException(400, { message: "deviceName must be plain text on one line" });
   }
   return name;
 }
