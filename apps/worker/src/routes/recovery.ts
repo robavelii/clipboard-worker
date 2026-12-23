@@ -31,6 +31,7 @@ import {
   type SetRecoveryRequest,
 } from "@clipsync/protocol";
 import type { AuthVars } from "../auth";
+import { forStorage, storedHashes } from "../at-rest";
 import { KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, type UserRow, WRAPPED_KEY_PATTERN } from "../db";
 import { forgetSignIns } from "../signin-attempts";
 import { sha256, timingSafeEqual } from "../ids";
@@ -113,9 +114,9 @@ export const accountRecoveryRoutes = new Hono<{ Bindings: Env; Variables: AuthVa
     const set = await c.env.DB.prepare(
       `UPDATE users SET recovery_public_key = ?, recovery_private = ?, recovery_sealed = ?,
                         recovery_epoch = ?, recovery_hash = ?, recovery_voucher = ?
-        WHERE id = ? AND auth_hash = ? AND key_epoch = ?`,
+        WHERE id = ? AND auth_hash IN (?, ?) AND key_epoch = ?`,
     )
-      .bind(body.publicKey, wrapped, sealed, epoch, body.recoveryHash, voucher, userId, await sha256(body.authProof), epoch)
+      .bind(body.publicKey, wrapped, sealed, epoch, body.recoveryHash, voucher, userId, ...(await storedHashes(c.env, userId, await sha256(body.authProof))), epoch)
       .run();
     if (!set.meta.changes) {
       const user = await c.env.DB.prepare("SELECT key_epoch FROM users WHERE id = ?").bind(userId).first<{ key_epoch: number }>();
@@ -139,9 +140,9 @@ export const accountRecoveryRoutes = new Hono<{ Bindings: Env; Variables: AuthVa
     const removed = await c.env.DB.prepare(
       `UPDATE users SET recovery_public_key = NULL, recovery_private = NULL, recovery_sealed = NULL,
                         recovery_epoch = NULL, recovery_hash = NULL, recovery_voucher = NULL
-        WHERE id = ? AND auth_hash = ?`,
+        WHERE id = ? AND auth_hash IN (?, ?)`,
     )
-      .bind(c.var.device.userId, await sha256(body.authProof))
+      .bind(c.var.device.userId, ...(await storedHashes(c.env, c.var.device.userId, await sha256(body.authProof))))
       .run();
     if (!removed.meta.changes) throw new HTTPException(403, { message: "that is not this account's passphrase" });
     return c.json({ ok: true });
@@ -195,11 +196,12 @@ export const recoveryRoutes = new Hono<{ Bindings: Env }>()
 
     // Guarded on the same proof and epoch, so a recovery key replaced or a
     // re-key landing meanwhile changes nothing.
+    const store = await forStorage(c.env, user.id, wrapped, body.authHash);
     const reset = await c.env.DB.prepare(
       `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?
         WHERE id = ? AND recovery_hash = ? AND key_epoch = ?`,
     )
-      .bind(wrapped, body.authHash, user.id, user.recovery_hash, keyEpoch)
+      .bind(store.wrapped, store.authHash, user.id, user.recovery_hash, keyEpoch)
       .run();
     if (!reset.meta.changes) {
       return c.json<ApiError>(

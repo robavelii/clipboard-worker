@@ -112,7 +112,7 @@ jobs:
       - run: npm run build:server
       - name: Start the server
         run: |
-          CLIPSYNC_ADMIN_SECRET=local-dev-admin-secret \
+          CLIPSYNC_ADMIN_SECRET=local-dev-admin-secret CLIPSYNC_AT_REST_KEY="$(openssl rand -base64 32)" \
             nohup node apps/server/dist/clipsync-server.mjs --data "$RUNNER_TEMP/clipsync-data" > server.log 2>&1 &
       - name: Wait for it to answer
         run: |

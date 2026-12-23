@@ -115,7 +115,7 @@ export const inviteRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       });
     }
 
-    const user = await getUserById(c.env.DB, claimed.user_id);
+    const user = await getUserById(c.env, claimed.user_id);
     if (!user) throw new HTTPException(500, { message: "account missing" });
 
     const { deviceId, token } = await createDevice(

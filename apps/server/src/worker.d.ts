@@ -11,6 +11,7 @@ declare module "clipsync:worker-app" {
   export const app: {
     fetch(request: Request, env: object, ctx: ExecutionContextLike): Response | Promise<Response>;
   };
+  export function protectStored(env: object): Promise<number>;
   export function purgeExpired(env: object, now: number): Promise<Record<string, number>>;
   export interface Mailer {
     send(message: { to: string; subject: string; text: string }): Promise<void>;

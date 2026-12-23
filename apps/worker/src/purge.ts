@@ -1,6 +1,7 @@
 /** Deleting what has expired, and telling anyone who would otherwise not know. */
 
 import type { SyncEvent } from "@clipsync/protocol";
+import { protectStored } from "./at-rest";
 import { deleteBlobs } from "./r2";
 import { SIGNIN_WINDOW_MS } from "./signin-attempts";
 
@@ -29,6 +30,8 @@ export interface PurgeResult {
   blobs: number;
   linkRequests: number;
   invites: number;
+  /** Accounts stored before AT_REST_KEY was set, protected now (decisions §64). */
+  protectedAccounts: number;
 }
 
 /**
@@ -95,5 +98,9 @@ export async function purgeExpired(env: Env, now: number): Promise<PurgeResult> 
     blobs: blobIds.length,
     linkRequests: links?.meta.changes ?? 0,
     invites: invites?.meta.changes ?? 0,
+    protectedAccounts: await protectStored(env).catch((error: unknown) => {
+      console.error({ msg: "protecting stored keys failed", error: String(error) });
+      return 0;
+    }),
   };
 }

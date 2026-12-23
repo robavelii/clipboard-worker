@@ -9,6 +9,8 @@
 interface Env {
   /** Authorises the first device. `wrangler secret put ADMIN_SECRET`. */
   ADMIN_SECRET: string;
+  /** Protects each account's wrapped key and proof hash in the database (at-rest.ts, decisions §64). Stored as they come without it. */
+  AT_REST_KEY?: string;
   /** OCI Email Delivery's SMTP credentials (decisions §45); mail is off without them. */
   SMTP_USER?: string;
   SMTP_PASSWORD?: string;

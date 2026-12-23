@@ -1,13 +1,14 @@
 /** D1 row shapes and the mappers to the shared wire types. */
 
 import type { Clip, Device, Platform } from "@clipsync/protocol";
+import { openUser } from "./at-rest";
 
 export interface UserRow {
   id: string;
   kdf_salt: string;
-  /** Sealed under the passphrase-derived KEK. null until migrated. */
+  /** Sealed under the passphrase-derived KEK; null until migrated. Stored protected: read a row through `openUser` (at-rest.ts). */
   wrapped_vault_key: string | null;
-  /** SHA-256 of the passphrase proof. null on accounts that predate it. */
+  /** SHA-256 of the passphrase proof, as stored: compare with `provesPassphrase` or `storedHashes`. null on accounts that predate it. */
   auth_hash: string | null;
   /** Which vault key is current; each re-key bumps it. */
   key_epoch: number;
@@ -79,8 +80,9 @@ export function toClip(row: ClipRow): Clip {
  * the calling device, or the code, invite or link it presents -- and reads
  * it here, never "the" account: a server can hold several.
  */
-export async function getUserById(db: D1Database, id: string): Promise<UserRow | null> {
-  return db.prepare("SELECT * FROM users WHERE id = ?").bind(id).first<UserRow>();
+export async function getUserById(env: Env, id: string): Promise<UserRow | null> {
+  const row = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(id).first<UserRow>();
+  return row && openUser(env, row);
 }
 
 /**
@@ -89,8 +91,9 @@ export async function getUserById(db: D1Database, id: string): Promise<UserRow |
  * the admin secret makes a new one rather than joining someone else's
  * (decisions §46). Only bootstrap asks for it.
  */
-export async function adminUser(db: D1Database): Promise<UserRow | null> {
-  return db.prepare("SELECT * FROM users WHERE admin = 1").first<UserRow>();
+export async function adminUser(env: Env): Promise<UserRow | null> {
+  const row = await env.DB.prepare("SELECT * FROM users WHERE admin = 1").first<UserRow>();
+  return row && openUser(env, row);
 }
 
 /** Raw P-256 point, base64url: 65 bytes -> 87 characters. */

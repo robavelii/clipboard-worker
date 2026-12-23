@@ -169,6 +169,30 @@ It needs three repository secrets:
 - `STAGING_HOST`: the machine's address.
 - `STAGING_KNOWN_HOSTS`: its host key, from `ssh-keyscan -t ed25519 <host>`.
 
+## The at-rest key
+
+Set `CLIPSYNC_AT_REST_KEY` and a copy of the database can't be used to guess
+passphrases. Make one:
+
+```bash
+openssl rand -base64 32
+```
+
+Save it in your password manager, then give it to the server: in
+`/etc/clipsync/server.env` for the service above, or as a variable of the
+container. Restart the server, and it protects the accounts it already has
+before it answers anyone.
+
+Keep a copy of the key somewhere other than the server and its backups. If it is
+lost, devices that are unlocked keep syncing, but nobody can sign in, enrol a device with a pairing
+code, link or invite, change a passphrase or re-key. Each account then needs its
+passphrase reset, with its recovery key or with `clipsync passphrase --reset`
+from one of its devices. The key can't be changed later without the same resets.
+
+Database copies made before it was set still hold the unprotected form. If one
+may have leaked, change that account's passphrase and
+[re-key](passphrase-and-recovery.md#re-keying-after-a-revoke).
+
 ## Backups
 
 Copy the data directory while the server is stopped, or back up online:
@@ -184,5 +208,6 @@ each off the machine. To restore one: stop `clipsync-server`, delete
 snapshot's `clipsync.db` there and unpack its `blobs.tar.gz` in the same place,
 `chown -R clipsync:clipsync /var/lib/clipsync`, and start it again.
 
-A backup is ciphertext: it is safe to store anywhere, and useless without your
-devices' keys.
+A backup is ciphertext. Without [an at-rest key](#the-at-rest-key) it can still
+be used to guess passphrases, so keep it private. With one, keep the key apart
+from the backups, and set the same key on the server you restore to.

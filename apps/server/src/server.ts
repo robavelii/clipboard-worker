@@ -25,7 +25,7 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { getRequestListener, type HttpBindings, type Http2Bindings } from "@hono/node-server";
 import { WebSocketServer, type WebSocket } from "ws";
-import { app, purgeExpired, type Mailer } from "clipsync:worker-app";
+import { app, protectStored, purgeExpired, type Mailer } from "clipsync:worker-app";
 import inputs from "clipsync:worker-inputs";
 import { StaticAssets, type WebFiles } from "./assets";
 import { DiskBucket } from "./bucket";
@@ -51,6 +51,8 @@ export interface ServerOptions {
   /** Behind a reverse proxy: take the client address, scheme and host from X-Forwarded-*. */
   trustProxy?: boolean;
   adminSecret: string;
+  /** Protects each account's wrapped key and proof hash in the database (decisions §64); without it they are stored as they come. */
+  atRestKey?: string | null;
   /** Overrides for the Worker's vars (wrangler.jsonc), e.g. R2_STORAGE_BUDGET_BYTES. */
   vars?: Record<string, string>;
   /** How signup codes are mailed; without one, open signup answers 503. */
@@ -85,12 +87,29 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     ...Object.fromEntries(Object.entries(inputs.vars).map(([k, v]) => [k, String(v)])),
     ...options.vars,
     ADMIN_SECRET: options.adminSecret,
+    AT_REST_KEY: options.atRestKey || undefined,
     MAILER: options.mailer ?? null,
     DB: db,
     BLOBS: new DiskBucket(join(options.dataDir, "blobs")),
     SYNC: rooms,
     ...limiters,
   };
+
+  // Now rather than at the first purge, and before anyone is answered: a key
+  // that can't be used stops the server here.
+  try {
+    let protectedAccounts = 0;
+    for (let n; (n = await protectStored(env)) > 0; ) protectedAccounts += n;
+    if (protectedAccounts) {
+      // SQLite only marks what a write replaced as free, so rebuild the file
+      // once: a copy of it would still hold the keys as they were.
+      db.db.exec("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+      log({ msg: "protected stored keys", accounts: protectedAccounts });
+    }
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 
   const pending = new Set<Promise<unknown>>();
   const ctx = {

@@ -75,6 +75,7 @@ and can't be told to leave one status alone.
 | `CLIPSYNC_TRUST_PROXY=1` | `--trust-proxy` | off | take client address and scheme from `X-Forwarded-*` |
 | `CLIPSYNC_STORAGE_BYTES` | `--storage` | 5 GiB | most bytes of files to hold |
 | `CLIPSYNC_ADMIN_SECRET` | | `<data>/admin-secret` | the admin secret |
+| `CLIPSYNC_AT_REST_KEY` | | none | protects passphrases if the database is copied; see [Self-hosting](self-host.md#the-at-rest-key) |
 | `CLIPSYNC_SIGNUP` | | off | `open`: anyone with an email address can sign up |
 | `CLIPSYNC_SIGNUP_PLAN` | | `free` | the plan new accounts get |
 | `CLIPSYNC_SMTP_HOST`, `_PORT`, `_USER`, `_PASSWORD` | | port 465 | outgoing mail over TLS |

@@ -23,6 +23,7 @@ import {
   type SetEmailRequest,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
+import { forStorage, openUser, provesPassphrase } from "../at-rest";
 import { toClip, toDevice, type ClipRow, type DeviceRow, type UserRow, WRAPPED_KEY_PATTERN } from "../db";
 import { forgetSignIns } from "../signin-attempts";
 import { sha256, timingSafeEqual } from "../ids";
@@ -96,11 +97,12 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       throw new HTTPException(400, { message: "keyEpoch must be a whole number" });
     }
     const { userId, deviceName } = c.var.device;
+    const store = await forStorage(c.env, userId, wrapped, body.authHash);
     const reset = await c.env.DB.prepare(
       `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?
         WHERE id = ? AND key_epoch = ? RETURNING email`,
     )
-      .bind(wrapped, body.authHash, userId, body.keyEpoch)
+      .bind(store.wrapped, store.authHash, userId, body.keyEpoch)
       .first<{ email: string | null }>();
     if (!reset) {
       return c.json<ApiError>(
@@ -202,8 +204,8 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const body = await c.req.json<DeleteAccountRequest>().catch(() => ({}) as DeleteAccountRequest);
 
     if (typeof body.authProof === "string" && body.authProof) {
-      const user = await c.env.DB.prepare("SELECT auth_hash FROM users WHERE id = ?").bind(userId).first<Pick<UserRow, "auth_hash">>();
-      if (!user?.auth_hash || !timingSafeEqual(await sha256(body.authProof), user.auth_hash)) {
+      const user = await c.env.DB.prepare("SELECT id, auth_hash FROM users WHERE id = ?").bind(userId).first<Pick<UserRow, "id" | "auth_hash">>();
+      if (!user || !(await provesPassphrase(c.env, user, body.authProof))) {
         throw new HTTPException(403, { message: "that is not this account's passphrase" });
       }
     } else if (typeof body.emailCode === "string" && body.emailCode) {
@@ -273,10 +275,10 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     }
     const email = requireEmail(body.email);
     const userId = c.var.device.userId;
-    const user = await c.env.DB.prepare("SELECT auth_hash, email FROM users WHERE id = ?")
+    const user = await c.env.DB.prepare("SELECT id, auth_hash, email FROM users WHERE id = ?")
       .bind(userId)
-      .first<{ auth_hash: string | null; email: string | null }>();
-    if (!user?.auth_hash || !timingSafeEqual(await sha256(body.authProof), user.auth_hash)) {
+      .first<{ id: string; auth_hash: string | null; email: string | null }>();
+    if (!user || !(await provesPassphrase(c.env, user, body.authProof))) {
       throw new HTTPException(403, { message: "that is not this account's passphrase" });
     }
     // Each guess is counted before it is judged, so five wrong ones end the code.
@@ -324,8 +326,9 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       c.env.DB.prepare("SELECT * FROM clips WHERE user_id = ? ORDER BY created_at, id").bind(userId),
       c.env.DB.prepare("SELECT id, chunks, size FROM blobs WHERE user_id = ? AND attached_at IS NOT NULL").bind(userId),
     ]);
-    const account = (user?.results[0] ?? null) as (UserRow & { email: string | null; plan: string }) | null;
-    if (!account) throw new HTTPException(404, { message: "account not found" });
+    const row = (user?.results[0] ?? null) as (UserRow & { email: string | null; plan: string }) | null;
+    if (!row) throw new HTTPException(404, { message: "account not found" });
+    const account = await openUser(c.env, row);
     return c.json<AccountExport>({
       version: 1,
       exportedAt: Date.now(),

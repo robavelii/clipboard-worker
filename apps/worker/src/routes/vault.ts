@@ -13,6 +13,7 @@
  * off the passphrase (see openVault in @clipsync/crypto) whose SHA-256 the
  * server keeps in users.auth_hash. Storing that hash gives the server no new
  * oracle: the wrapped key already tests a passphrase guess at the same cost.
+ * at-rest.ts protects both in the database (decisions §64).
  */
 
 import { Hono } from "hono";
@@ -30,6 +31,7 @@ import {
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
 import { passphraseLimit } from "../limits";
+import { forStorage, storedHashes } from "../at-rest";
 import { getUserById, KEY_VOUCHER_PATTERN, WRAPPED_KEY_PATTERN } from "../db";
 import { sha256 } from "../ids";
 
@@ -65,7 +67,7 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
   .use("*", requireDevice)
 
   .get("/key", async (c) => {
-    const user = await getUserById(c.env.DB, c.var.device.userId);
+    const user = await getUserById(c.env, c.var.device.userId);
     if (!user) throw new HTTPException(500, { message: "account missing" });
     return c.json<VaultKeyResponse>({
       kdfSalt: user.kdf_salt,
@@ -190,6 +192,8 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       vouchers[entry.deviceId] = entry.voucher;
     }
 
+    const store = await forStorage(c.env, userId, wrapped, authHash);
+    const proven = await storedHashes(c.env, userId, await sha256(body.authProof));
     const toEpoch = fromEpoch + 1;
     const now = Date.now();
     const bumped = "(SELECT key_epoch FROM users WHERE id = ?) = ?";
@@ -198,8 +202,8 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       results = await c.env.DB.batch([
         c.env.DB.prepare(
           `UPDATE users SET key_epoch = ?, wrapped_vault_key = ?, auth_hash = ?
-            WHERE id = ? AND key_epoch = ? AND auth_hash = ?`,
-        ).bind(toEpoch, wrapped, authHash, userId, fromEpoch, await sha256(body.authProof)),
+            WHERE id = ? AND key_epoch = ? AND auth_hash IN (?, ?)`,
+        ).bind(toEpoch, store.wrapped, store.authHash, userId, fromEpoch, ...proven),
         ...sealedKeys.map((entry) =>
           c.env.DB.prepare(
             `INSERT INTO sealed_vault_keys (device_id, epoch, sealed, created_at)
@@ -234,7 +238,7 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     }
 
     if (!results[0]?.meta.changes) {
-      const user = await getUserById(c.env.DB, c.var.device.userId);
+      const user = await getUserById(c.env, c.var.device.userId);
       if (user && user.key_epoch !== fromEpoch) {
         return c.json<ApiError>(
           {
@@ -297,11 +301,12 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const authHash = assertAuthHash(body.authHash);
     const userId = c.var.device.userId;
 
+    const store = await forStorage(c.env, userId, wrapped, authHash);
     const first = await c.env.DB.prepare(
       `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?
         WHERE id = ? AND wrapped_vault_key IS NULL`,
     )
-      .bind(wrapped, authHash, userId)
+      .bind(store.wrapped, store.authHash, userId)
       .run();
     if (first.meta.changes) return c.json({ ok: true });
 
@@ -317,12 +322,12 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     }
     const rotated = await c.env.DB.prepare(
       `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?
-        WHERE id = ? AND auth_hash = ? AND (?5 IS NULL OR key_epoch = ?5)`,
+        WHERE id = ? AND auth_hash IN (?, ?) AND (?6 IS NULL OR key_epoch = ?6)`,
     )
-      .bind(wrapped, authHash, userId, await sha256(body.authProof), epoch ?? null)
+      .bind(store.wrapped, store.authHash, userId, ...(await storedHashes(c.env, userId, await sha256(body.authProof))), epoch ?? null)
       .run();
     if (!rotated.meta.changes) {
-      const user = await getUserById(c.env.DB, c.var.device.userId);
+      const user = await getUserById(c.env, c.var.device.userId);
       if (epoch !== undefined && user && user.key_epoch !== epoch) {
         return c.json<ApiError>(
           {
@@ -356,11 +361,12 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const authHash = assertAuthHash(body.authHash);
     const userId = c.var.device.userId;
 
+    const hashes = await storedHashes(c.env, userId, authHash);
     const claimed = await c.env.DB.prepare(
       `UPDATE users SET auth_hash = ?
         WHERE id = ? AND auth_hash IS NULL AND wrapped_vault_key IS NOT NULL`,
     )
-      .bind(authHash, userId)
+      .bind(hashes[0], userId)
       .run();
     if (claimed.meta.changes) {
       return c.json<ClaimVaultAuthResponse>({ claimed: true });
@@ -372,7 +378,7 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       .bind(userId)
       .first<{ auth_hash: string | null; wrapped_vault_key: string | null }>();
 
-    if (row?.auth_hash === authHash) {
+    if (row?.auth_hash && hashes.includes(row.auth_hash)) {
       return c.json<ClaimVaultAuthResponse>({ claimed: false });
     }
     throw new HTTPException(409, {
