@@ -138,8 +138,8 @@ clipsync login --url http://192.168.1.20:8787     # on each computer
 
 Clips stay encrypted on the wire, as everywhere. But each device's token
 travels in the clear, so anyone on the network who captures one can act as
-that device: list and delete clips, or revoke devices. They still can't read a
-clip. Use it only on a network you trust.
+that device: list and delete clips. They still can't read a clip. Use it only on
+a network you trust.
 
 ## Running it as a service
 

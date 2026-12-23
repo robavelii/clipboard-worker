@@ -13,6 +13,7 @@ const CHECKS: [method: string, path: string][] = [
   ["PUT", "/api/vault/key"],
   ["POST", "/api/vault/auth"],
   ["POST", "/api/vault/rotate"],
+  ["DELETE", "/api/devices/dev_other"],
 ];
 
 const guess = async (who: Credentials, [method, path]: [string, string], ip?: string) =>
@@ -24,7 +25,7 @@ describe("guessing the passphrase with a device's token", () => {
     const ip = freshAddress();
     for (let i = 0; i < 10; i++) {
       const status = await guess(owner, [method, path], ip);
-      expect([400, 403]).toContain(status);
+      expect([400, 403, 404]).toContain(status);
     }
     // The limiter counts by the clock's minute, so a new one may just have begun.
     let more = 0;

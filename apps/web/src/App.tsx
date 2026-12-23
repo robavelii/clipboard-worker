@@ -345,10 +345,21 @@ function Workspace({
   const api = useMemo(() => new ApiClient("", token), [token]);
   const { clips, loading, error, hasMore, loadMore, applyEvent, remove, togglePin, reload } =
     useClips(api, keys, account);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const refreshDevices = useCallback(() => {
+    void api.devices().then((r) => setDevices(r.devices)).catch(() => {});
+  }, [api]);
+  /** A device another one signed out while this tab was open. */
+  const [signedOut, setSignedOut] = useState<{ name: string; by: string } | null>(null);
   const onEvent = useCallback(
     (event: SyncEvent) => {
       if (event.type === "vault.rotated") {
         void onRefreshRing();
+        return;
+      }
+      if (event.type === "device.revoked") {
+        setSignedOut({ name: event.deviceName, by: event.byName });
+        refreshDevices();
         return;
       }
       // Under a key this tab does not hold yet: the rotation event may have
@@ -361,7 +372,7 @@ function Workspace({
       }
       applyEvent(event);
     },
-    [applyEvent, keys, onRefreshRing],
+    [applyEvent, keys, onRefreshRing, refreshDevices],
   );
   const { status, connected } = useSync(api, onEvent);
 
@@ -379,14 +390,9 @@ function Workspace({
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, [reload]);
 
-  const [devices, setDevices] = useState<Device[]>([]);
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
-
-  const refreshDevices = useCallback(() => {
-    void api.devices().then((r) => setDevices(r.devices)).catch(() => {});
-  }, [api]);
 
   useEffect(refreshDevices, [refreshDevices, connected.length]);
 
@@ -508,6 +514,21 @@ function Workspace({
       />
 
       {adding && <AddDevice api={api} vaultKey={vaultKey} devices={devices} onClose={() => setAdding(false)} />}
+
+      {signedOut && (
+        <section className="notice bad" role="status" aria-label="A device was signed out">
+          <p>
+            <strong>{signedOut.name}</strong> was signed out from <strong>{signedOut.by}</strong>. If that wasn’t you,
+            someone has your passphrase: change it, then revoke the devices you don’t recognise.
+          </p>
+          <div className="row">
+            <button type="button" onClick={() => onSettings("security")}>Change passphrase</button>
+            <button type="button" className="link" onClick={() => setSignedOut(null)}>
+              It was me
+            </button>
+          </div>
+        </section>
+      )}
 
       {stranded && (
         <section className="notice bad" aria-label="This browser missed a re-key">

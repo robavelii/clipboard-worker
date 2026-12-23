@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ApiClient } from "@clipsync/client";
-import { deleteAccountWithPassphrase, setAccountEmail } from "@clipsync/client/account";
+import { deleteAccountWithPassphrase, revokeWithPassphrase, setAccountEmail } from "@clipsync/client/account";
 import { rekeyRecipients, rekeyVault } from "@clipsync/client/rekey";
 import { currentKey, readClip, ringKeysFrom, type VaultRing } from "@clipsync/client/ring";
 import { changePassphrase } from "@clipsync/client/vault";
@@ -140,7 +140,7 @@ function Passphrase({
 function DevicesSection({ api, creds, onSignOut, onRekey }: Props & { onRekey: (name: string) => void }) {
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<{ id: string; passphrase: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [revoked, setRevoked] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
@@ -169,11 +169,13 @@ function DevicesSection({ api, creds, onSignOut, onRekey }: Props & { onRekey: (
   }, [api]);
   useEffect(load, [load]);
 
-  async function revoke(device: Device) {
+  async function revoke(e: FormEvent, device: Device) {
+    e.preventDefault();
+    if (!confirming) return;
     setBusy(true);
     setError(null);
     try {
-      await api.revokeDevice(device.id);
+      await revokeWithPassphrase(api, device.id, confirming.passphrase, creds.kdfSalt);
       setRevoked(device.name);
       setConfirming(null);
       load();
@@ -258,19 +260,31 @@ function DevicesSection({ api, creds, onSignOut, onRekey }: Props & { onRekey: (
               </button>
               {self ? (
                 <button type="button" onClick={onSignOut}>Sign out</button>
-              ) : confirming === device.id ? (
-                <div className="row">
-                  <button type="button" className="danger solid" disabled={busy} onClick={() => void revoke(device)}>
-                    {busy ? "Revoking…" : "Revoke"}
-                  </button>
-                  <button type="button" className="link" onClick={() => setConfirming(null)}>
-                    Cancel
-                  </button>
-                </div>
               ) : (
-                <button type="button" className="danger" onClick={() => setConfirming(device.id)}>
-                  Revoke
-                </button>
+                confirming?.id !== device.id && (
+                  <button type="button" className="danger" onClick={() => setConfirming({ id: device.id, passphrase: "" })}>
+                    Revoke
+                  </button>
+                )
+              )}
+              {confirming?.id === device.id && (
+                <form className="revoke" onSubmit={(e) => void revoke(e, device)}>
+                  <Passphrase
+                    id="revoke-passphrase"
+                    label={`Your passphrase, to sign out ${device.name}`}
+                    value={confirming.passphrase}
+                    onChange={(passphrase) => setConfirming({ id: device.id, passphrase })}
+                    autoFocus
+                  />
+                  <div className="row">
+                    <button type="submit" className="danger solid" disabled={busy || !confirming.passphrase}>
+                      {busy ? "Revoking…" : "Revoke"}
+                    </button>
+                    <button type="button" className="link" onClick={() => setConfirming(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                </form>
               )}
             </li>
           );

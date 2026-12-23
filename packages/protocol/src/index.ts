@@ -164,6 +164,12 @@ export interface DeleteAccountRequest {
   emailCode?: string;
 }
 
+/** DELETE /api/devices/:id (decisions §65). */
+export interface RevokeDeviceRequest {
+  /** The passphrase's proof. Needed once the account has a passphrase. */
+  authProof?: string;
+}
+
 /**
  * POST /api/account/passphrase-reset (decisions §50): the server's operator
  * resets a forgotten passphrase from one of the account's own devices. It
@@ -630,7 +636,8 @@ export type SyncEventType =
   | "clip.pinned"
   | "vault.rotated"
   | "device.connected"
-  | "device.disconnected";
+  | "device.disconnected"
+  | "device.revoked";
 
 interface SyncEventBase {
   version: typeof PROTOCOL_VERSION;
@@ -683,13 +690,23 @@ export interface DevicePresenceEvent extends SyncEventBase {
   deviceName: string;
 }
 
+/** Another device was signed out, by `origin`. The device itself gets a `revoked` frame instead. */
+export interface DeviceRevokedEvent extends SyncEventBase {
+  type: "device.revoked";
+  deviceId: string;
+  deviceName: string;
+  /** The name of the device that did it. */
+  byName: string;
+}
+
 export type SyncEvent =
   | ClipCreatedEvent
   | ClipBumpedEvent
   | ClipDeletedEvent
   | ClipPinnedEvent
   | VaultRotatedEvent
-  | DevicePresenceEvent;
+  | DevicePresenceEvent
+  | DeviceRevokedEvent;
 
 /**
  * Client -> server over the sync socket. Deliberately tiny: the server answers

@@ -8,11 +8,13 @@ import type {
   PairCodeResponse,
   PairRequest,
   RenameDeviceRequest,
+  RevokeDeviceRequest,
   SetDeviceKeyRequest,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
-import { accountLimit, rateLimit } from "../limits";
-import { getUserById, KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, toDevice, type DeviceRow } from "../db";
+import { accountLimit, passphraseLimit, rateLimit } from "../limits";
+import { getUserById, KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, toDevice, type DeviceRow, type UserRow } from "../db";
+import { provesPassphrase } from "../at-rest";
 import { newPairCode, normalisePairCode, sha256 } from "../ids";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
 
@@ -190,37 +192,68 @@ export const deviceRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     return c.json({ ok: true, name });
   })
 
-  /** Revoke a lost device. Its token stops resolving immediately. */
-  .delete("/:id", requireDevice, async (c) => {
+  /**
+   * Revoke a lost device. Its token stops resolving immediately. It takes the
+   * passphrase's proof, so that whoever has only a device's token can't sign
+   * the owner's other devices out, and the ones left are told (decisions §65).
+   */
+  .delete("/:id", requireDevice, passphraseLimit, async (c) => {
     const id = c.req.param("id");
-    if (id === c.var.device.deviceId) {
+    const { deviceId, deviceName, userId } = c.var.device;
+    if (id === deviceId) {
       throw new HTTPException(400, {
         message: "a device cannot revoke itself",
       });
     }
+    const body = await c.req.json<Partial<RevokeDeviceRequest> | null>().catch(() => null);
+    const user = await c.env.DB.prepare("SELECT id, auth_hash FROM users WHERE id = ?").bind(userId).first<Pick<UserRow, "id" | "auth_hash">>();
+    // Without one there is nothing to compare a proof with (decisions §65).
+    if (user?.auth_hash) {
+      const proof = body?.authProof;
+      if (typeof proof !== "string" || !proof) {
+        throw new HTTPException(403, {
+          message: "revoking another device needs your passphrase -- do it in the web app's settings, or update this client",
+        });
+      }
+      if (!(await provesPassphrase(c.env, user, proof))) {
+        throw new HTTPException(403, { message: "that is not this account's passphrase" });
+      }
+    }
 
-    const [res] = await c.env.DB.batch([
+    const [res] = await c.env.DB.batch<{ name: string }>([
       c.env.DB.prepare(
         `UPDATE devices SET revoked_at = ?
-          WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
-      ).bind(Date.now(), id, c.var.device.userId),
+          WHERE id = ? AND user_id = ? AND revoked_at IS NULL RETURNING name`,
+      ).bind(Date.now(), id, userId),
       // Its copy of the current vault key goes too. It could not fetch it
       // without a token anyway; this keeps the table to devices that can.
       c.env.DB.prepare(
         `DELETE FROM sealed_vault_keys WHERE device_id = ?
            AND device_id IN (SELECT id FROM devices WHERE user_id = ?)`,
-      ).bind(id, c.var.device.userId),
+      ).bind(id, userId),
     ]);
-
-    if (!res?.meta.changes) {
+    const revoked = res?.results[0];
+    if (!revoked) {
       throw new HTTPException(404, { message: "device not found" });
     }
 
     // The token no longer resolves, but a socket opened before this moment
     // would keep receiving clips. Awaited rather than deferred, so "revoked"
-    // in the response means the device has actually been cut off.
+    // in the response means the device has actually been cut off. The others
+    // are told after it, so it never hears of itself.
+    const room = c.env.SYNC.getByName(userId);
     try {
-      await c.env.SYNC.getByName(c.var.device.userId).disconnect(id);
+      await room.disconnect(id);
+      await room.broadcast({
+        version: 1,
+        eventId: crypto.randomUUID(),
+        origin: deviceId,
+        timestamp: Date.now(),
+        type: "device.revoked",
+        deviceId: id,
+        deviceName: revoked.name,
+        byName: deviceName,
+      });
     } catch (error) {
       console.error({ msg: "disconnect on revoke failed", deviceId: id, error });
     }

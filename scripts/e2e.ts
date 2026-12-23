@@ -13,7 +13,7 @@
 
 import { ApiClient, ApiRequestError } from "@clipsync/client";
 import { changePassphrase, unlockVault } from "@clipsync/client/vault";
-import { deleteAccountWithPassphrase } from "@clipsync/client/account";
+import { deleteAccountWithPassphrase, revokeWithPassphrase } from "@clipsync/client/account";
 import { recoverAccount, setUpRecovery } from "@clipsync/client/recovery";
 import { claimInvite, createInvite, parseInviteUrl } from "@clipsync/client/invite";
 import { inviteProof } from "@clipsync/crypto";
@@ -478,7 +478,9 @@ let revokedCloseCode: number | null = null;
 socket.addEventListener("close", (e) => { revokedCloseCode = e.code; });
 received.length = 0;
 
-await pcApi.revokeDevice(laptop.deviceId);
+await expectStatus("a token alone cannot revoke another device",
+  () => pcApi.revokeDevice(laptop.deviceId), 403);
+await revokeWithPassphrase(pcApi, laptop.deviceId, PASS, pc.kdfSalt);
 await expectStatus("revoked token stops working", () => laptopApi.me(), 401);
 check("revocation closes the device's open socket",
   await waitFor(() => revokedCloseCode !== null),
@@ -731,9 +733,12 @@ check("the passphrase unlocks the new key",
   (await unlockVault(pcApi, PASS, { ...pc, ...(await pcApi.vaultKey()) }))
     .vaultKey === newKey);
 
+await revokeWithPassphrase(pcApi, linked.credentials.deviceId, PASS, pc.kdfSalt);
+check("the devices left are told which one was revoked, and by which",
+  await waitFor(() => phoneReceived.some((m) =>
+    m.type === "device.revoked" && m.deviceId === linked.credentials.deviceId && m.origin === pc.deviceId)));
 phoneSocket.close();
-await pcApi.revokeDevice(phone.credentials.deviceId);
-await pcApi.revokeDevice(linked.credentials.deviceId);
+await revokeWithPassphrase(pcApi, phone.credentials.deviceId, PASS, pc.kdfSalt);
 
 // A second account on the same server (decisions §43-§45): made by an admin
 // invite, so the suite needs no mail; then it must not reach the first
@@ -754,7 +759,7 @@ const secondClips = await secondApi.listClips();
 check("the second account sees none of the first account's clips",
   !secondClips.clips.some((c) => c.id === afterRekey.id || c.id === beforeRekey.id));
 await expectStatus("the second account cannot read the first's clip", () => secondApi.getClip(afterRekey.id), 404);
-await expectStatus("the second account cannot revoke the first's device", () => secondApi.revokeDevice(pc.deviceId), 404);
+await expectStatus("the second account cannot revoke the first's device", () => revokeWithPassphrase(secondApi, pc.deviceId, OTHER_PASS, second.kdfSalt), 404);
 check("the first account's device still works", (await pcApi.me()).deviceId === pc.deviceId);
 
 const { kdfSalt: secondSalt } = await new ApiClient(BASE).signinSalt(OTHER_EMAIL);

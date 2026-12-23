@@ -938,6 +938,14 @@ export class Daemon {
         if (this.options.verbose) log(`device offline: ${printable(msg.deviceName)}`);
         break;
 
+      case "device.revoked":
+        log(
+          `${printable(msg.deviceName)} was signed out by another of your devices, ${printable(msg.byName)}. ` +
+            "If that wasn't you, someone has your passphrase: change it (clipsync passphrase), " +
+            "then revoke the devices you don't recognise (clipsync devices)",
+        );
+        break;
+
       default:
         break;
     }
