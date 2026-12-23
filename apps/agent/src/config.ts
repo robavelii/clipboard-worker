@@ -1,6 +1,7 @@
 /** On-disk agent state: `~/.config/clipsync/config.json`, mode 0600. */
 
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, open, readFile, readdir, realpath, rename, rm } from "node:fs/promises";
 import type { ApiClient } from "@clipsync/client";
 import { registerDeviceKey, refreshVaultRing } from "@clipsync/client/rekey";
 import {
@@ -18,7 +19,7 @@ import {
   type StoredDeviceKeypair,
 } from "@clipsync/crypto";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export interface AgentConfig {
   baseUrl: string;
@@ -99,14 +100,73 @@ export async function requireConfig(): Promise<AgentConfig> {
   return cfg;
 }
 
+/**
+ * Replace the whole file: for a device that has just enrolled. Anything that
+ * changes a saved config uses {@link updateConfig}.
+ *
+ * Written beside the old one and moved over it, so a crash or a full disk
+ * leaves one or the other whole, never half a file with the only copy of the
+ * vault key in it.
+ */
 export async function saveConfig(config: AgentConfig): Promise<void> {
-  const path = configPath();
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFile(path, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-  await chmod(path, 0o600); // Explicit: mode is ignored if the file existed.
+  await mkdir(configDir(), { recursive: true, mode: 0o700 });
+  // Through a link, for a config kept elsewhere: the link itself stays.
+  const path = await realpath(configPath()).catch(() => configPath());
+  const next = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    const file = await open(next, "wx", 0o600);
+    try {
+      await file.writeFile(`${JSON.stringify(config, null, 2)}\n`);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(next, path);
+  } catch (err) {
+    await rm(next, { force: true });
+    throw err;
+  }
 }
 
+/**
+ * Save `change` over what is on disk now, not over the copy this process read
+ * earlier: the agent runs for weeks, and `clipsync receive` or a re-key may
+ * have written since. Vault keys are only ever added.
+ *
+ * `config` is that earlier copy. It stands in for a file that can't be read;
+ * a file that is gone or another device's (after `logout`, or a new `login`)
+ * is left alone. Returns the config as it now stands for this device.
+ */
+export async function updateConfig(
+  config: AgentConfig,
+  change: Partial<AgentConfig>,
+): Promise<AgentConfig> {
+  const saved = await loadConfig().catch((err: unknown) => {
+    if (err instanceof SyntaxError) return config;
+    throw err;
+  });
+  if (saved?.deviceId !== config.deviceId) return changed(config, change);
+  const next = changed(saved, change);
+  await saveConfig(next);
+  return next;
+}
+
+function changed(config: AgentConfig, change: Partial<AgentConfig>): AgentConfig {
+  const next = { ...config, ...change };
+  const [held, added] = [storedRing(config), storedRing(next)];
+  if (!change.vaultKeys || !held || !added) return next;
+  return withRing(next, {
+    current: Math.max(held.current, added.current),
+    keys: { ...held.keys, ...added.keys },
+  });
+}
+
+/** Removes the config, and any copy an interrupted save left beside it. */
 export async function clearConfig(): Promise<void> {
+  const path = await realpath(configPath()).catch(() => configPath());
+  const names = await readdir(dirname(path)).catch(() => []);
+  const left = names.filter((n) => n.startsWith(`${basename(path)}.`) && n.endsWith(".tmp"));
+  await Promise.all(left.map((n) => rm(join(dirname(path), n), { force: true })));
   await rm(configPath(), { force: true });
 }
 
@@ -143,14 +203,13 @@ export function storedRing(config: AgentConfig): VaultRing | null {
   return null;
 }
 
-/** `config` holding `ring`, with `vaultKey` kept as the current key. */
+/** How a config holds `ring`, with `vaultKey` kept as the current key. */
+export function ringFields(ring: VaultRing): Pick<AgentConfig, "vaultKeys" | "keyEpoch" | "vaultKey"> {
+  return { vaultKeys: ring.keys, keyEpoch: ring.current, vaultKey: currentKey(ring) };
+}
+
 export function withRing(config: AgentConfig, ring: VaultRing): AgentConfig {
-  return {
-    ...config,
-    vaultKeys: ring.keys,
-    keyEpoch: ring.current,
-    vaultKey: currentKey(ring),
-  };
+  return { ...config, ...ringFields(ring) };
 }
 
 function passphraseFor(config: AgentConfig): string | undefined {
@@ -192,8 +251,7 @@ export async function resolveVaultRing(
   const ring = await ringFromPassphrase(api, passphrase, config.userId);
 
   if (config.passphrase) {
-    const { passphrase: _dropped, ...rest } = config;
-    await saveConfig(withRing(rest, ring));
+    await updateConfig(config, { ...ringFields(ring), passphrase: undefined });
   }
   return ring;
 }
@@ -212,11 +270,13 @@ export async function ensureDeviceKey(
 
   let next = config;
   if (!config.deviceKey) {
-    next = {
-      ...config,
-      deviceKey: await exportDeviceKeypair(await generateDeviceKeypair(true)),
-    };
-    await saveConfig(next);
+    // Another command may have made one since `config` was read. The server
+    // keeps one per device, so a second would strand whoever held the first.
+    const saved = await loadConfig().catch(() => null);
+    const made = saved?.deviceId === config.deviceId ? saved.deviceKey : undefined;
+    next = await updateConfig(config, {
+      deviceKey: made ?? (await exportDeviceKeypair(await generateDeviceKeypair(true))),
+    });
   }
   await registerDeviceKey(api, next.deviceKey!.publicKey, { account: config.userId, deviceId: config.deviceId, ring });
   return { config: next, keypair: await importDeviceKeypair(next.deviceKey!) };
@@ -239,9 +299,7 @@ export async function refreshRing(
   }
   const next = await refreshVaultRing(api, keypair, config.deviceId, ring, config.userId);
   if (next === ring) return { config, ring };
-  const updated = withRing(config, next);
-  await saveConfig(updated);
-  return { config: updated, ring: next };
+  return { config: await updateConfig(config, ringFields(next)), ring: next };
 }
 
 /**

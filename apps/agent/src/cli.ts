@@ -40,7 +40,9 @@ import {
   loadTrayCredentials,
   requireConfig,
   resolveVaultRing,
+  ringFields,
   saveConfig,
+  updateConfig,
   storedRing,
   withRing,
   type AgentConfig,
@@ -658,12 +660,10 @@ async function cmdReceive(setting: string | undefined, to: string | undefined): 
     if (setting !== undefined && setting !== "on" && setting !== "off") {
       throw new Error("usage: clipsync receive [on|off] [--to <dir>]");
     }
-    config = {
-      ...config,
+    config = await updateConfig(config, {
       ...(setting !== undefined ? { receiveFiles: setting === "on" } : {}),
       ...(to !== undefined ? { receiveDir: resolve(to) } : {}),
-    };
-    await saveConfig(config);
+    });
   }
   const receive = receiveSettings(config);
   console.log(
@@ -969,7 +969,7 @@ async function cmdRekey(opts: { finish?: boolean; yes?: boolean; passphrase?: st
   const api = new ApiClient(loaded.baseUrl, loaded.token);
   const { config, ring } = await freshRing(loaded, api);
   const save = async (next: VaultRing) => {
-    if (storedRing(config)) await saveConfig(withRing(config, next));
+    if (storedRing(config)) await updateConfig(config, ringFields(next));
   };
 
   if (opts.finish) {
