@@ -104,5 +104,8 @@ export async function adminUser(db: D1Database): Promise<UserRow | null> {
 /** Raw P-256 point, base64url: 65 bytes -> 87 characters. */
 export const PUBLIC_KEY_PATTERN = /^[A-Za-z0-9_-]{87}$/;
 
+/** A vault key wrapped under a passphrase: "k1.", or "k2.", bound to its account and epoch (§59). */
+export const WRAPPED_KEY_PATTERN = /^k[12]\./;
+
 /** A voucher for a public key: "m1." and an HMAC-SHA256, base64url (§56). */
 export const KEY_VOUCHER_PATTERN = /^m1\.[A-Za-z0-9_-]{43}$/;

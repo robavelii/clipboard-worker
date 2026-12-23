@@ -31,7 +31,7 @@ import {
   type SetRecoveryRequest,
 } from "@clipsync/protocol";
 import type { AuthVars } from "../auth";
-import { KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, type UserRow } from "../db";
+import { KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, type UserRow, WRAPPED_KEY_PATTERN } from "../db";
 import { sha256, timingSafeEqual } from "../ids";
 import { rateLimit } from "../limits";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
@@ -178,7 +178,10 @@ export const recoveryRoutes = new Hono<{ Bindings: Env }>()
   .post("/reset", rateLimit("STRICT_LIMIT", "recovery-reset"), async (c) => {
     const body = await c.req.json<Partial<RecoveryResetRequest>>().catch(() => ({}) as Partial<RecoveryResetRequest>);
     const email = requireEmail(body.email);
-    const wrapped = envelope(body.wrappedVaultKey, "k1", "wrappedVaultKey");
+    const wrapped = body.wrappedVaultKey;
+    if (typeof wrapped !== "string" || !WRAPPED_KEY_PATTERN.test(wrapped) || wrapped.length > MAX_ENVELOPE) {
+      throw new HTTPException(400, { message: "wrappedVaultKey must be a k1 or k2 envelope" });
+    }
     if (typeof body.authHash !== "string" || !HASH.test(body.authHash)) {
       throw new HTTPException(400, { message: "authHash must be a base64url SHA-256" });
     }

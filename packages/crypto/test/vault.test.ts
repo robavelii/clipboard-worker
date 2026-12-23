@@ -12,11 +12,13 @@ import {
   randomSalt,
   unwrapVaultKey,
   vaultKeysFrom,
+  wrapBoundVaultKey,
   wrapVaultKey,
 } from "../src/index";
 
 const SALT = "Zm9vYmFyYmF6cXV4MTIzNA";
 const PASSPHRASE = "correct horse battery staple";
+const AT = { account: "usr_1", epoch: 0 };
 
 const opened = await openVault(PASSPHRASE, SALT);
 
@@ -24,7 +26,7 @@ describe("vault key wrapping", () => {
   it("round-trips a vault key through the passphrase", async () => {
     const vaultKey = generateVaultKey();
     const wrapped = await wrapVaultKey(opened.kek, vaultKey);
-    expect(await unwrapVaultKey(opened.kek, wrapped)).toBe(vaultKey);
+    expect(await unwrapVaultKey(opened.kek, wrapped, AT)).toBe(vaultKey);
   });
 
   it("never exposes the vault key in the wrapped blob", async () => {
@@ -37,7 +39,7 @@ describe("vault key wrapping", () => {
   it("refuses to unwrap under the wrong passphrase", async () => {
     const wrapped = await wrapVaultKey(opened.kek, generateVaultKey());
     const wrong = await openVault("not the passphrase", SALT);
-    await expect(unwrapVaultKey(wrong.kek, wrapped)).rejects.toBeInstanceOf(
+    await expect(unwrapVaultKey(wrong.kek, wrapped, AT)).rejects.toBeInstanceOf(
       DecryptError,
     );
   });
@@ -45,7 +47,7 @@ describe("vault key wrapping", () => {
   it("refuses a tampered wrapped key", async () => {
     const wrapped = await wrapVaultKey(opened.kek, generateVaultKey());
     await expect(
-      unwrapVaultKey(opened.kek, `${wrapped.slice(0, -4)}AAAA`),
+      unwrapVaultKey(opened.kek, `${wrapped.slice(0, -4)}AAAA`, AT),
     ).rejects.toBeInstanceOf(DecryptError);
   });
 });
@@ -74,14 +76,14 @@ describe("migration from passphrase-derived keys", () => {
     const next = await openVault("an entirely different passphrase", SALT);
     const rewrapped = await wrapVaultKey(next.kek, vaultKey);
 
-    const recovered = await unwrapVaultKey(next.kek, rewrapped);
+    const recovered = await unwrapVaultKey(next.kek, rewrapped, AT);
     expect(await decryptText(await vaultKeysFrom(recovered, SALT), clip)).toBe(
       "git reset --soft HEAD~1",
     );
 
     // And the old passphrase no longer opens it.
     await expect(
-      unwrapVaultKey(opened.kek, rewrapped),
+      unwrapVaultKey(opened.kek, rewrapped, AT),
     ).rejects.toBeInstanceOf(DecryptError);
   });
 
@@ -116,7 +118,7 @@ describe("passphrase proof", () => {
       false,
       ["decrypt"],
     );
-    await expect(unwrapVaultKey(asKey, wrapped)).rejects.toBeInstanceOf(
+    await expect(unwrapVaultKey(asKey, wrapped, AT)).rejects.toBeInstanceOf(
       DecryptError,
     );
   });
@@ -129,5 +131,31 @@ describe("passphrase proof", () => {
     expect(await authHashOf(opened.authProof)).toBe(
       toBase64Url(new Uint8Array(digest)),
     );
+  });
+});
+
+describe("a wrapped key bound to its account and epoch", () => {
+  const at = { account: "usr_1", epoch: 7 };
+
+  it("opens as what it was wrapped as", async () => {
+    const { kek } = await openVault(PASSPHRASE, SALT);
+    const vaultKey = generateVaultKey();
+    const wrapped = await wrapBoundVaultKey(kek, vaultKey, at);
+    expect(wrapped).toMatch(/^k2\./);
+    expect(await unwrapVaultKey(kek, wrapped, at)).toBe(vaultKey);
+  });
+
+  it("does not open as another epoch's, another account's, or an unbound one", async () => {
+    const { kek } = await openVault(PASSPHRASE, SALT);
+    const wrapped = await wrapBoundVaultKey(kek, generateVaultKey(), at);
+    await expect(unwrapVaultKey(kek, wrapped, { ...at, epoch: 8 })).rejects.toBeInstanceOf(DecryptError);
+    await expect(unwrapVaultKey(kek, wrapped, { ...at, account: "usr_2" })).rejects.toBeInstanceOf(DecryptError);
+    await expect(unwrapVaultKey(kek, wrapped.replace(/^k2/, "k1"), at)).rejects.toBeInstanceOf(DecryptError);
+  });
+
+  it("can still be the older form, which says neither", async () => {
+    const { kek } = await openVault(PASSPHRASE, SALT);
+    const vaultKey = generateVaultKey();
+    expect(await unwrapVaultKey(kek, await wrapVaultKey(kek, vaultKey), at)).toBe(vaultKey);
   });
 });

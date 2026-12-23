@@ -453,8 +453,7 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
         await unlockWithPassphrase(
           api,
           passphrase,
-          creds.kdfSalt,
-          creds.wrappedVaultKey,
+          creds,
         );
       } catch {
         // The code is spent and a device enrolled; revoke it rather than
@@ -550,8 +549,7 @@ export function UnlockScreen({
         await unlockWithPassphrase(
           new ApiClient("", credentials.token),
           passphrase,
-          credentials.kdfSalt,
-          credentials.wrappedVaultKey,
+          credentials,
         ),
       );
     } catch {

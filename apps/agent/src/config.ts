@@ -161,10 +161,11 @@ function passphraseFor(config: AgentConfig): string | undefined {
 async function ringFromPassphrase(
   api: ApiClient,
   passphrase: string,
+  userId: string,
 ): Promise<VaultRing> {
-  const { kdfSalt, wrappedVaultKey, keyEpoch } = await api.vaultKey();
-  const { vaultKey } = await unlockVault(api, passphrase, kdfSalt, wrappedVaultKey);
-  return ringOf(vaultKey, keyEpoch);
+  const vault = await api.vaultKey();
+  const { vaultKey } = await unlockVault(api, passphrase, { userId, ...vault });
+  return ringOf(vaultKey, vault.keyEpoch);
 }
 
 /**
@@ -188,7 +189,7 @@ export async function resolveVaultRing(
       "no vault key available -- set CLIPSYNC_PASSPHRASE or re-run `clipsync login`",
     );
   }
-  const ring = await ringFromPassphrase(api, passphrase);
+  const ring = await ringFromPassphrase(api, passphrase, config.userId);
 
   if (config.passphrase) {
     const { passphrase: _dropped, ...rest } = config;
@@ -233,7 +234,7 @@ export async function refreshRing(
   ring: VaultRing,
 ): Promise<{ config: AgentConfig; ring: VaultRing }> {
   if (!storedRing(config)) {
-    const fresh = await ringFromPassphrase(api, passphraseFor(config) ?? "");
+    const fresh = await ringFromPassphrase(api, passphraseFor(config) ?? "", config.userId);
     return { config, ring: withKey(ring, fresh.current, currentKey(fresh)) };
   }
   const next = await refreshVaultRing(api, keypair, config.deviceId, ring, config.userId);

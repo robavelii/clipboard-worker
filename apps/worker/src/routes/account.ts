@@ -23,7 +23,7 @@ import {
   type SetEmailRequest,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
-import { toClip, toDevice, type ClipRow, type DeviceRow, type UserRow } from "../db";
+import { toClip, toDevice, type ClipRow, type DeviceRow, type UserRow, WRAPPED_KEY_PATTERN } from "../db";
 import { sha256, timingSafeEqual } from "../ids";
 import { deleteBlobs } from "../r2";
 import { accountRecoveryRoutes } from "./recovery";
@@ -81,8 +81,8 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       throw new HTTPException(403, { message: "bad admin secret" });
     }
     const wrapped = body.wrappedVaultKey;
-    if (typeof wrapped !== "string" || !wrapped.startsWith("k1.") || wrapped.length > 512) {
-      throw new HTTPException(400, { message: "wrappedVaultKey must be a k1 envelope" });
+    if (typeof wrapped !== "string" || !WRAPPED_KEY_PATTERN.test(wrapped) || wrapped.length > 512) {
+      throw new HTTPException(400, { message: "wrappedVaultKey must be a k1 or k2 envelope" });
     }
     if (typeof body.authHash !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(body.authHash)) {
       throw new HTTPException(400, { message: "authHash must be a base64url SHA-256" });

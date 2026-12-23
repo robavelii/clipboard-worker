@@ -285,7 +285,7 @@ function DevicesSection({ api, creds, onSignOut, onRekey }: Props & { onRekey: (
 function SecuritySection({ api, creds, ring, onRing, rekeyFor }: Props & { rekeyFor: string | null }) {
   return (
     <>
-      <ChangePassphrase api={api} kdfSalt={creds.kdfSalt} />
+      <ChangePassphrase api={api} creds={creds} />
       <Group title="Recovery key">
         <RecoveryPanel api={api} account={creds.userId} kdfSalt={creds.kdfSalt} vaultKey={currentKey(ring)} embedded />
       </Group>
@@ -295,7 +295,7 @@ function SecuritySection({ api, creds, ring, onRing, rekeyFor }: Props & { rekey
   );
 }
 
-function ChangePassphrase({ api, kdfSalt }: { api: ApiClient; kdfSalt: string }) {
+function ChangePassphrase({ api, creds }: { api: ApiClient; creds: Credentials }) {
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -311,7 +311,7 @@ function ChangePassphrase({ api, kdfSalt }: { api: ApiClient; kdfSalt: string })
     setBusy(true);
     setError(null);
     try {
-      await changePassphrase(api, kdfSalt, current, next);
+      await changePassphrase(api, { account: creds.userId, kdfSalt: creds.kdfSalt }, current, next);
       setDone(true);
       setOpen(false);
       setCurrent("");

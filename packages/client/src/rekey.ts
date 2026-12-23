@@ -243,7 +243,7 @@ export async function rekeyVault(
 
   // A wrong passphrase fails here, locally, before anything is sent.
   const opened = await openVault(passphrase, kdfSalt);
-  if ((await unwrapVaultKey(opened.kek, wrappedVaultKey)) !== currentKey(ring)) {
+  if ((await unwrapVaultKey(opened.kek, wrappedVaultKey, { account, epoch: keyEpoch })) !== currentKey(ring)) {
     throw new Error("the passphrase opens a different vault key than this device holds");
   }
   const authHash = await authHashOf(opened.authProof);

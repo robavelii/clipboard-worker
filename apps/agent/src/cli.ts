@@ -391,8 +391,7 @@ async function cmdLogin(opts: { url?: string; name?: string }): Promise<void> {
     unlocked = await unlockVault(
       api,
       passphrase,
-      creds.kdfSalt,
-      creds.wrappedVaultKey,
+      creds,
       creds.createdAccount ?? false,
     );
   } catch (err) {
@@ -452,12 +451,7 @@ async function cmdPair(
   // a history of undecryptable rows.
   let vaultKey: string;
   try {
-    ({ vaultKey } = await unlockVault(
-      api,
-      passphrase,
-      creds.kdfSalt,
-      creds.wrappedVaultKey,
-    ));
+    ({ vaultKey } = await unlockVault(api, passphrase, creds));
   } catch (err) {
     await undoEnrolment(api);
     if (err instanceof DecryptError) {
@@ -1094,7 +1088,7 @@ async function cmdPassphrase(): Promise<void> {
     process.env.CLIPSYNC_PASSPHRASE ?? (await askSecret("Current passphrase: "));
   const next = await askNewPassphrase();
   try {
-    await changePassphrase(api, config.kdfSalt, current, next);
+    await changePassphrase(api, { account: config.userId, kdfSalt: config.kdfSalt }, current, next);
   } catch (err) {
     if (err instanceof DecryptError) {
       throw new Error("that is not the current passphrase -- nothing was changed");

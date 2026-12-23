@@ -151,8 +151,7 @@ export function ShareScreen({
       ring = await unlockWithPassphrase(
         new ApiClient("", credentials.token),
         passphrase,
-        credentials.kdfSalt,
-        credentials.wrappedVaultKey,
+        credentials,
         true, // sharing opens a new tab each time; stay unlocked or it is unusable
       );
     } catch {
