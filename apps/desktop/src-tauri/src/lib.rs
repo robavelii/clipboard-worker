@@ -6,6 +6,8 @@
 //! using the same TypeScript packages the CLI and web UI use, so there is no
 //! second implementation of the crypto to keep in step.
 
+mod private_file;
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -166,18 +168,8 @@ fn load_tray_config() -> Result<Option<String>, String> {
 #[tauri::command]
 fn save_tray_config(json: String) -> Result<(), String> {
     let path = tray_config_path().ok_or("cannot locate the config directory")?;
-    let fail = |e: std::io::Error| format!("cannot write {} ({e})", path.display());
-
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&path).map_err(fail)?;
-    use std::io::Write;
-    file.write_all(json.as_bytes()).map_err(fail)
+    private_file::replace(&path, json.as_bytes())
+        .map_err(|e| format!("cannot write {} ({e})", path.display()))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
