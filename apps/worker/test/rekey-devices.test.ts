@@ -7,6 +7,7 @@ import { generateDeviceKeypair } from "@clipsync/crypto";
 import { ApiClient } from "@clipsync/client";
 import { registerDeviceKey, rekeyRecipients, rekeyVault } from "@clipsync/client/rekey";
 import { ringOf } from "@clipsync/client/ring";
+import { revokeWithPassphrase } from "@clipsync/client/account";
 import { unlockVault } from "@clipsync/client/vault";
 import type { Credentials } from "@clipsync/protocol";
 import { bootstrap } from "./helpers";
@@ -29,7 +30,8 @@ async function account() {
   };
   const rekey = (devices: Awaited<ReturnType<typeof client.devices>>["devices"]) =>
     rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass, { devices });
-  return { owner, client, join, rekey };
+  const revoke = (id: string) => revokeWithPassphrase(client, id, pass, owner.kdfSalt);
+  return { owner, client, join, rekey, revoke };
 }
 
 const sealedFor = async (creds: Credentials) => (await clientFor(creds).sealedVaultKey()).sealed;
@@ -59,11 +61,11 @@ describe("a re-key", () => {
   });
 
   it("goes ahead without a device revoked since the list was shown", async () => {
-    const { client, join, rekey } = await account();
+    const { client, join, rekey, revoke } = await account();
     const phone = await join("phone");
     const lost = await join("lost");
     const { devices: shown } = await client.devices();
-    await client.revokeDevice(lost.deviceId);
+    await revoke(lost.deviceId);
 
     await rekey(shown);
     expect(await sealedFor(phone)).toMatch(/^d1\./);

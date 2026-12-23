@@ -96,7 +96,10 @@ same way, and each single-use claim is one conditional write, so two claimants
 can't both win. The WebSocket authenticates with a separate single-use ticket
 valid for 30 seconds, because a long-lived token in a URL ends up in logs.
 
-Revoking a device invalidates its token at once and closes its socket.
+Revoking a device invalidates its token at once and closes its socket. Revoking
+one from another takes the passphrase, so a stolen token can't sign your other
+devices out. The devices that are online are told which one went, and which one
+did it.
 
 ## Re-keying
 

@@ -80,7 +80,7 @@ plaintext, but it never decrypts anything either. Treat the wire types in
 | --- | --- | --- |
 | GET | `/api/devices` | the account's devices |
 | PATCH | `/api/devices/:id` | rename one |
-| DELETE | `/api/devices/:id` | revoke one; its sockets are closed |
+| DELETE | `/api/devices/:id` | revoke another one, with the passphrase's `authProof`; its sockets are closed |
 | DELETE | `/api/devices/me` | revoke this device (sign out) |
 | PUT | `/api/devices/me/key` | register this device's P-256 public key, with a voucher for it and the epoch it is for |
 | POST | `/api/devices/pair-code` | mint a pairing code |
@@ -136,6 +136,7 @@ authenticates with a ticket rather than the token. Over it the server sends:
 | `clip.pinned` | pinned or unpinned |
 | `vault.rotated` | the account was re-keyed: fetch your sealed copy |
 | `device.connected`, `device.disconnected` | presence |
+| `device.revoked` | another device was signed out: its name, and which device did it |
 | `revoked` | this device was revoked; the socket closes with code 4001 |
 
 A device is never sent its own events. Send `{"type":"ping"}` to keep the

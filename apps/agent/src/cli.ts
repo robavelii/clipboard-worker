@@ -15,7 +15,7 @@ import {
   inspectLink,
   parseLinkUrl,
 } from "@clipsync/client/link";
-import { deleteAccountWithPassphrase, requestSignupCode, setAccountEmail, signIn, signUp } from "@clipsync/client/account";
+import { deleteAccountWithPassphrase, requestSignupCode, revokeWithPassphrase, setAccountEmail, signIn, signUp } from "@clipsync/client/account";
 import { createInvite } from "@clipsync/client/invite";
 import { recoverAccount, setUpRecovery } from "@clipsync/client/recovery";
 import { downloadFile, uploadFile } from "@clipsync/client/files";
@@ -919,11 +919,17 @@ async function cmdDevices(opts: { revoke?: string; rekey?: boolean; yes?: boolea
   }
 
   if (opts.revoke) {
-    await api.revokeDevice(opts.revoke);
+    // Found first, so a wrong id doesn't cost anyone their passphrase.
+    const device = (await api.devices()).devices.find((d) => d.id === opts.revoke);
+    if (!device) throw new Error(`no device ${opts.revoke} -- \`clipsync devices\` lists them`);
+    if (device.id === config.deviceId) throw new Error("that is this device -- `clipsync logout` signs it out");
+    console.log(`Signing out ${printable(device.name)}.`);
+    const passphrase = process.env.CLIPSYNC_PASSPHRASE ?? (await askSecret("Passphrase: "));
+    await revokeWithPassphrase(api, device.id, passphrase, config.kdfSalt);
     console.log(`Revoked ${opts.revoke}.`);
     if (opts.rekey) {
       console.log();
-      return cmdRekey({ yes: opts.yes });
+      return cmdRekey({ yes: opts.yes, passphrase });
     }
     console.log(
       "It can no longer sync, but it still holds the vault key. To make sure it\n" +
@@ -958,7 +964,7 @@ async function cmdDevices(opts: { revoke?: string; rekey?: boolean; yes?: boolea
  * `--finish` resumes re-encryption if it was interrupted, and needs no
  * passphrase: it only moves clips between keys this device already holds.
  */
-async function cmdRekey(opts: { finish?: boolean; yes?: boolean }): Promise<void> {
+async function cmdRekey(opts: { finish?: boolean; yes?: boolean; passphrase?: string }): Promise<void> {
   const loaded = await requireConfig();
   const api = new ApiClient(loaded.baseUrl, loaded.token);
   const { config, ring } = await freshRing(loaded, api);
@@ -1003,7 +1009,7 @@ async function cmdRekey(opts: { finish?: boolean; yes?: boolean }): Promise<void
   }
   console.log();
   const passphrase =
-    process.env.CLIPSYNC_PASSPHRASE ?? (await askSecret("Passphrase: "));
+    opts.passphrase ?? process.env.CLIPSYNC_PASSPHRASE ?? (await askSecret("Passphrase: "));
 
   let result;
   try {

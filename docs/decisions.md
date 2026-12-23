@@ -2311,3 +2311,26 @@ beside a new one, if that is ever needed.
 
 Trap: a server from before this can't read what it stores. Going back to one
 after the key is set stops passphrases from working until it is updated again.
+
+## 65. Revoking another device takes the passphrase
+
+A device's token could sign out every other device of the account. It now takes
+the passphrase's proof as well, with the same limit on attempts per address as
+sign-in. Signing out the device itself (`DELETE /api/devices/me`) still takes
+only its token.
+
+**An account with no proof registered is not asked for one**, because there is
+nothing to compare it with: one that has never set a passphrase, or one from
+before proofs that nobody has unlocked since.
+
+**A forgotten passphrase doesn't trap a lost device.** `clipsync recover
+--revoke-others` signs the rest out with the recovery key, and the operator's
+reset (§50) gives a new passphrase to revoke with.
+
+**The devices left are told**, with `device.revoked`: which one went and which
+one did it. The web app shows it until dismissed and the agent logs it. A
+device that was offline isn't told later; its owner sees the list. Mail for
+each revoke would mostly tell people what they had just done.
+
+Trap: agents from before this send no proof, so their `devices --revoke` is
+refused, with a message to use the web app or update.

@@ -38,6 +38,7 @@ import type {
   CreateInviteRequest,
   CreateInviteResponse,
   DeleteAccountRequest,
+  RevokeDeviceRequest,
   ReencryptClipsRequest,
   ReencryptClipsResponse,
   ReencryptItem,
@@ -269,9 +270,11 @@ export class ApiClient {
     return this.request("/api/account/plan");
   }
 
-  revokeDevice(id: string): Promise<{ ok: boolean }> {
+  /** Sign another device out, with the passphrase's proof (decisions §65). See `revokeWithPassphrase`. */
+  revokeDevice(id: string, authProof?: string): Promise<{ ok: boolean }> {
     return this.request(`/api/devices/${encodeURIComponent(id)}`, {
       method: "DELETE",
+      body: JSON.stringify({ authProof } satisfies RevokeDeviceRequest),
     });
   }
 

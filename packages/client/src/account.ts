@@ -40,6 +40,12 @@ export async function deleteAccountWithPassphrase(api: ApiClient, passphrase: st
   await api.deleteAccount({ authProof });
 }
 
+/** Sign another of the account's devices out, confirmed by the passphrase (decisions §65). */
+export async function revokeWithPassphrase(api: ApiClient, deviceId: string, passphrase: string, kdfSalt: string): Promise<void> {
+  const { authProof } = await openVault(passphrase, kdfSalt);
+  await api.revokeDevice(deviceId, authProof);
+}
+
 /**
  * Give the account `api`'s device belongs to the address `email`, with the
  * code mailed to it and the passphrase (decisions §47): the proof goes to

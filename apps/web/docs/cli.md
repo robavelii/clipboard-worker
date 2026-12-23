@@ -57,7 +57,7 @@ take `--url`, the server's address.
 | --- | --- |
 | `clipsync devices` | list devices |
 | `clipsync devices --rename <id> <name>` | rename one |
-| `clipsync devices --revoke <id> [--rekey]` | revoke one; `--rekey` re-keys straight after |
+| `clipsync devices --revoke <id> [--rekey]` | revoke one, with your passphrase; `--rekey` re-keys straight after |
 | `clipsync logout` | revoke this computer, then forget its credentials |
 
 ## Keys and recovery
