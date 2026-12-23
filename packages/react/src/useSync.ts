@@ -14,9 +14,10 @@ export type SyncStatus = LiveStatus;
 export function useSync(
   api: ApiClient | null,
   onEvent: (event: SyncEvent) => void,
-): { status: SyncStatus; connected: string[] } {
+): { status: SyncStatus; connected: string[]; clockOffsetMs: number | null } {
   const [status, setStatus] = useState<SyncStatus>("connecting");
   const [connected, setConnected] = useState<string[]>([]);
+  const [clockOffsetMs, setClockOffsetMs] = useState<number | null>(null);
 
   // Kept in a ref so reconnects never re-subscribe with a stale closure.
   const handler = useRef(onEvent);
@@ -30,6 +31,8 @@ export function useSync(
         if (msg.type === "pong" || msg.type === "revoked") return;
         if (msg.type === "ready") {
           setConnected(msg.connected);
+          // Fresh: asking for this connection's ticket has just measured it.
+          setClockOffsetMs(api.clockOffsetMs);
           return;
         }
         if (msg.type === "device.connected") {
@@ -46,5 +49,5 @@ export function useSync(
     return () => live.stop();
   }, [api]);
 
-  return { status, connected };
+  return { status, connected, clockOffsetMs };
 }

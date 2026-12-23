@@ -54,6 +54,7 @@ import type {
   VaultKeyResponse,
   WhoAmI,
 } from "@clipsync/protocol";
+import { clockOffset } from "./clock";
 
 export class ApiRequestError extends Error {
   constructor(
@@ -72,6 +73,9 @@ export class ApiClient {
    * browsers and the tray leave it unset.
    */
   static agentVersion: string | null = null;
+
+  /** How far ahead this clock is, going by the last answer. See ./clock. */
+  clockOffsetMs: number | null = null;
 
   /**
    * @param baseUrl Absolute Worker URL, or "" when the caller is served from
@@ -102,7 +106,9 @@ export class ApiClient {
     if (this.token) headers.set("authorization", `Bearer ${this.token}`);
     if (ApiClient.agentVersion) headers.set(AGENT_VERSION_HEADER, ApiClient.agentVersion);
 
+    const askedAt = Date.now();
     const res = await this.fetchImpl(this.url(path), { ...init, headers });
+    this.clockOffsetMs = clockOffset(res.headers.get("date"), askedAt, Date.now());
 
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as ApiError | null;

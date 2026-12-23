@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { clockWarning } from "@clipsync/client/clock";
 import { ApiClient } from "@clipsync/client";
 import { NoSealedKeyError } from "@clipsync/client/rekey";
 import {
@@ -374,7 +375,9 @@ function Workspace({
     },
     [applyEvent, keys, onRefreshRing, refreshDevices],
   );
-  const { status, connected } = useSync(api, onEvent);
+  const { status, connected, clockOffsetMs } = useSync(api, onEvent);
+  // A fast clock makes a device ignore others' clips; the history here ignores none.
+  const slowClock = clockOffsetMs !== null && clockOffsetMs < 0 ? clockWarning(clockOffsetMs) : null;
 
   // Nothing is queued for a socket that was down, and a phone suspends a
   // background tab's socket freely: refetch whenever it comes back online
@@ -527,6 +530,12 @@ function Workspace({
               It was me
             </button>
           </div>
+        </section>
+      )}
+
+      {slowClock && (
+        <section className="notice bad" role="status" aria-label="The clock is wrong">
+          <p>{slowClock}</p>
         </section>
       )}
 

@@ -104,6 +104,15 @@ function fileTag(sha256: string): string {
   return `blob:${sha256}`;
 }
 
+/**
+ * A file's name with nothing in it that could change how it is displayed. The
+ * name is another device's say-so, and a direction override shows
+ * "invoice\u202Efdp.exe" as "invoiceexe.pdf". Control characters go too.
+ */
+function plainName(name: string): string {
+  return name.replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu, "_");
+}
+
 /** A clip as a device reads it. */
 export interface OpenedClip {
   /** The text, or for an image or file its name. */
@@ -179,7 +188,8 @@ export async function readClip(
   if ((await dedupeHash(epochKeys, fileTag(meta.sha256))) !== clip.contentHash) {
     throw new DecryptError("the clip's dedupe tag does not match its contents");
   }
-  return { text: meta.name, file: meta, ...authenticated };
+  const file = { ...meta, name: plainName(meta.name) };
+  return { text: file.name, file, ...authenticated };
 }
 
 /** {@link readClip}, for callers that only want the text. */

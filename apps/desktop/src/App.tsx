@@ -13,6 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import { clockWarning } from "@clipsync/client/clock";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
 import type { Platform, SyncEvent } from "@clipsync/protocol";
 import {
@@ -391,7 +392,8 @@ function Panel({
     },
     [applyEvent, keys, onRefreshRing],
   );
-  const { status } = useSync(api, onEvent);
+  const { status, clockOffsetMs } = useSync(api, onEvent);
+  const wrongClock = clockWarning(clockOffsetMs);
 
   // Live events keep the list current while the socket is up. Refetch on
   // open and on reconnect as well, to cover whatever arrived while the
@@ -485,6 +487,7 @@ function Panel({
       {status === "revoked" && (
         <p className="error">{revokedMessage(tray.deviceName)}</p>
       )}
+      {wrongClock && <p className="error">{wrongClock}</p>}
 
       <input
         className="search"

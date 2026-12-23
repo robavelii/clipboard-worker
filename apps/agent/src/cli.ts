@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 import type { Credentials, Device, Platform } from "@clipsync/protocol";
 import { DecryptError } from "@clipsync/crypto";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
+import { clockWarning } from "@clipsync/client/clock";
 import {
   approveLink,
   awaitApproval,
@@ -51,7 +52,7 @@ import { changePassphrase, resetPassphraseAsAdmin, unlockVault } from "@clipsync
 import { Daemon, log } from "./daemon";
 import { mimeFor } from "./mime";
 import { printable, printableLines } from "./printable";
-import { receiveSettings, saveReceived } from "./receive";
+import { receiveSettings, safeName, saveReceived } from "./receive";
 import { isSea, removeAsideBinaries, runningFile, selfCommand } from "./self";
 import { latestRelease, ReleaseWontRunError, updateTo } from "./update";
 import {
@@ -883,17 +884,17 @@ async function cmdGet(id: string | undefined, output?: string): Promise<void> {
   );
   console.log();
 
-  // The name came from another device: keep only its last path component.
-  const safeName = basename(meta.name.replace(/\\/g, "/")) || "download";
-  let target = output ?? safeName;
+  // The name came from another device.
+  const name = safeName(meta.name);
+  let target = output ?? name;
   for (let n = 1; ; n++) {
     try {
       await writeFile(target, bytes, { flag: "wx" });
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST" || output) throw err;
-      const ext = extname(safeName);
-      target = `${safeName.slice(0, safeName.length - ext.length)} (${n})${ext}`;
+      const ext = extname(name);
+      target = `${name.slice(0, name.length - ext.length)} (${n})${ext}`;
     }
   }
   console.log(`Saved ${printable(meta.name)} (${formatBytes(meta.size)}) to ${printable(target)}.`);
@@ -1240,6 +1241,8 @@ async function cmdStatus(): Promise<void> {
   try {
     const me = await api.me();
     console.log("worker     reachable, token valid");
+    const wrongClock = clockWarning(api.clockOffsetMs);
+    if (wrongClock) console.log(`clock      ${wrongClock}`);
     console.log(`account    ${me.email ?? "no email address (`clipsync email <address>` adds one)"}`);
     console.log(`latency    ${await measureLatency(config.baseUrl, api)}`);
   } catch (err) {
