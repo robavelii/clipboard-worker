@@ -206,7 +206,8 @@ export async function ensureDeviceKey(
   config: AgentConfig,
   api: ApiClient,
 ): Promise<{ config: AgentConfig; keypair: DeviceKeypair | null }> {
-  if (!storedRing(config)) return { config, keypair: null };
+  const ring = storedRing(config);
+  if (!ring) return { config, keypair: null };
 
   let next = config;
   if (!config.deviceKey) {
@@ -216,7 +217,7 @@ export async function ensureDeviceKey(
     };
     await saveConfig(next);
   }
-  await registerDeviceKey(api, next.deviceKey!.publicKey);
+  await registerDeviceKey(api, next.deviceKey!.publicKey, { account: config.userId, deviceId: config.deviceId, ring });
   return { config: next, keypair: await importDeviceKeypair(next.deviceKey!) };
 }
 
@@ -235,7 +236,7 @@ export async function refreshRing(
     const fresh = await ringFromPassphrase(api, passphraseFor(config) ?? "");
     return { config, ring: withKey(ring, fresh.current, currentKey(fresh)) };
   }
-  const next = await refreshVaultRing(api, keypair, config.deviceId, ring);
+  const next = await refreshVaultRing(api, keypair, config.deviceId, ring, config.userId);
   if (next === ring) return { config, ring };
   const updated = withRing(config, next);
   await saveConfig(updated);

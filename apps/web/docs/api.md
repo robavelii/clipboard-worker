@@ -82,7 +82,7 @@ plaintext, but it never decrypts anything either. Treat the wire types in
 | PATCH | `/api/devices/:id` | rename one |
 | DELETE | `/api/devices/:id` | revoke one; its sockets are closed |
 | DELETE | `/api/devices/me` | revoke this device (sign out) |
-| PUT | `/api/devices/me/key` | register this device's P-256 public key |
+| PUT | `/api/devices/me/key` | register this device's P-256 public key, with a voucher for it and the epoch it is for |
 | POST | `/api/devices/pair-code` | mint a pairing code |
 | POST | `/api/devices/pair` | *open.* enrol with a pairing code |
 | POST | `/api/invites` | store a QR invite: the vault key sealed under its secret |

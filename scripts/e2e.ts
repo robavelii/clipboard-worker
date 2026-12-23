@@ -26,7 +26,7 @@ import {
 import { createLinkKeypair } from "@clipsync/crypto";
 import { dedupeHash, openClip, sealClip, vaultKeysFrom, type VaultKeys } from "@clipsync/crypto";
 import { authHashOf, generateRecoveryKey, openVault, wrapVaultKey } from "@clipsync/crypto";
-import { generateDeviceKeypair, openVaultKeyForDevice } from "@clipsync/crypto";
+import { generateDeviceKeypair, openVaultKeyForDevice, verifyKeyVoucher } from "@clipsync/crypto";
 import {
   reencryptHistory,
   refreshVaultRing,
@@ -597,8 +597,10 @@ console.log("\n--- re-key ---");
 const phoneDevice = await generateDeviceKeypair(false);
 const linkedDevice = await generateDeviceKeypair(false);
 check("a device registers its public key",
-  await registerDeviceKey(phoneApi, phoneDevice.publicKey));
-await registerDeviceKey(linkedApi, linkedDevice.publicKey);
+  await registerDeviceKey(phoneApi, phoneDevice.publicKey, {
+    account: pc.userId, deviceId: phone.credentials.deviceId, ring: ringOf(phone.vaultKey, EPOCH) }));
+await registerDeviceKey(linkedApi, linkedDevice.publicKey, {
+  account: pc.userId, deviceId: linked.credentials.deviceId, ring: ringOf(linked.vaultKey, EPOCH) });
 
 const phoneSocket = new WebSocket(await phoneApi.syncUrl());
 const phoneReceived: ServerMessage[] = [];
@@ -637,11 +639,18 @@ check("connected devices are told about the re-key",
   await waitFor(() => phoneReceived.some((m) => m.type === "vault.rotated" && m.epoch === NEXT)));
 
 const phoneRing = await refreshVaultRing(
-  phoneApi, phoneDevice, phone.credentials.deviceId, ringOf(phone.vaultKey, EPOCH));
+  phoneApi, phoneDevice, phone.credentials.deviceId, ringOf(phone.vaultKey, EPOCH), pc.userId);
 check("a device opens its sealed copy of the new key",
   phoneRing.current === NEXT && currentKey(phoneRing) === newKey);
 check("and keeps the old key for anything not yet moved",
   phoneRing.keys[String(EPOCH)] === vaultKey);
+
+// The linked device has not picked the re-key up: its voucher is the one the pc made.
+const linkedListed = (await pcApi.devices()).devices.find((d) => d.id === linked.credentials.deviceId)!;
+check("the re-key vouches for an offline device's key under the new vault key",
+  await verifyKeyVoucher(newKey, {
+    kind: "device", account: pc.userId, id: linkedListed.id, epoch: NEXT, publicKey: linkedDevice.publicKey,
+  }, linkedListed.keyVoucher));
 
 const linkedSealed = (await linkedApi.sealedVaultKey()).sealed!;
 let crossRefused = false;

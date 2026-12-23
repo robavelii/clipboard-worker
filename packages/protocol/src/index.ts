@@ -96,6 +96,11 @@ export interface Device {
    * re-key seals the new vault key to it. null until the device registers one.
    */
   publicKey: string | null;
+  /**
+   * The voucher for `publicKey` under the current vault key (decisions §56).
+   * null, or absent from an older server, until the device publishes one.
+   */
+  keyVoucher?: string | null;
 }
 
 export interface Clip {
@@ -217,6 +222,8 @@ export interface AccountExport {
 export interface RecoveryStatus {
   /** The recovery key's public key, which a re-key seals the new vault key to. null: none set. */
   publicKey: string | null;
+  /** The voucher for `publicKey` (decisions §56). null or absent: none. */
+  voucher?: string | null;
   /** The epoch its sealed copy is for; behind keyEpoch means it opens an old key only. */
   epoch: number | null;
   keyEpoch: number;
@@ -231,6 +238,8 @@ export interface SetRecoveryRequest {
   sealed: string;
   epoch: number;
   recoveryHash: string;
+  /** For `publicKey`, under the vault key of `epoch` (decisions §56). */
+  voucher?: string;
 }
 
 /** POST /api/recovery/open: what a recovery key needs to open the vault key. */
@@ -351,6 +360,10 @@ export interface VaultKeyResponse {
 export interface SetDeviceKeyRequest {
   /** Raw P-256 point, base64url. */
   publicKey: string;
+  /** For `publicKey`, under the vault key of `epoch` (decisions §56). */
+  voucher?: string;
+  /** Required with `voucher`, which is kept only if this is the current epoch. */
+  epoch?: number;
 }
 
 /** This device's sealed copy of the current vault key, if one was made. */
@@ -363,6 +376,8 @@ export interface SealedVaultKeyResponse {
 export interface SealedKeyEntry {
   deviceId: string;
   sealed: string;
+  /** The device's public key vouched for under the new key, if the old one's checked out. */
+  voucher?: string;
 }
 
 /**
@@ -385,6 +400,8 @@ export interface RotateVaultRequest {
    * left it behind would leave it opening nothing.
    */
   recoverySealed?: string;
+  /** The recovery key vouched for under the new key, if the old voucher checked out. */
+  recoveryVoucher?: string;
 }
 
 export interface RotateVaultResponse {

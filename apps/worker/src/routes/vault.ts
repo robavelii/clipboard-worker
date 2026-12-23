@@ -29,7 +29,7 @@ import {
   type VaultKeyResponse,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
-import { getUserById } from "../db";
+import { getUserById, KEY_VOUCHER_PATTERN } from "../db";
 import { sha256 } from "../ids";
 
 /**
@@ -141,6 +141,12 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       }
     }
 
+    const recoveryVoucher = body.recoveryVoucher ?? null;
+    if (recoveryVoucher !== null && (typeof recoveryVoucher !== "string" || !KEY_VOUCHER_PATTERN.test(recoveryVoucher))) {
+      throw new HTTPException(400, { message: "recoveryVoucher must be an m1 voucher" });
+    }
+
+    const vouchers: Record<string, string> = {};
     const sealedFor = new Set<string>();
     for (const entry of sealedKeys) {
       if (
@@ -157,6 +163,11 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         });
       }
       sealedFor.add(entry.deviceId);
+      if (entry.voucher === undefined) continue;
+      if (typeof entry.voucher !== "string" || !KEY_VOUCHER_PATTERN.test(entry.voucher)) {
+        throw new HTTPException(400, { message: "each voucher must be an m1 voucher" });
+      }
+      vouchers[entry.deviceId] = entry.voucher;
     }
 
     const toEpoch = fromEpoch + 1;
@@ -178,11 +189,17 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         ...(hasRecovery
           ? [
               c.env.DB.prepare(
-                `UPDATE users SET recovery_sealed = ?, recovery_epoch = ?
+                `UPDATE users SET recovery_sealed = ?, recovery_epoch = ?, recovery_voucher = ?
                   WHERE id = ? AND recovery_public_key IS NOT NULL AND ${bumped}`,
-              ).bind(recoverySealed, toEpoch, userId, userId, toEpoch),
+              ).bind(recoverySealed, toEpoch, recoveryVoucher, userId, userId, toEpoch),
             ]
           : []),
+        // Vouchers are per epoch, so the old ones go: each device has the
+        // re-key's, or none until it publishes its own (decisions §56).
+        c.env.DB.prepare(
+          `UPDATE devices SET key_voucher = (SELECT value FROM json_each(?) WHERE key = devices.id)
+            WHERE user_id = ? AND ${bumped}`,
+        ).bind(JSON.stringify(vouchers), userId, userId, toEpoch),
         // Copies for retired epochs are dead weight once the bump lands.
         c.env.DB.prepare(
           `DELETE FROM sealed_vault_keys

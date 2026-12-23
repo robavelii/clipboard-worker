@@ -169,8 +169,9 @@ async function refreshTrayRing(
   tray: TrayConfig,
   keypair: DeviceKeypair,
   ring: VaultRing,
+  account: string,
 ): Promise<{ tray: TrayConfig; ring: VaultRing }> {
-  const next = await refreshVaultRing(api, keypair, tray.deviceId, ring);
+  const next = await refreshVaultRing(api, keypair, tray.deviceId, ring, account);
   if (next === ring) return { tray, ring };
   const saved = { ...tray, vaultKeys: { ...tray.vaultKeys, [String(next.current)]: next.keys[String(next.current)]! } };
   await saveTray(saved);
@@ -239,9 +240,9 @@ export function App() {
 
         const ensured = await trayKeypair(tray);
         tray = ensured.tray;
-        await registerDeviceKey(api, ensured.keypair.publicKey);
+        await registerDeviceKey(api, ensured.keypair.publicKey, { account: config.userId, deviceId: tray.deviceId, ring });
         try {
-          ({ tray, ring } = await refreshTrayRing(api, tray, ensured.keypair, ring));
+          ({ tray, ring } = await refreshTrayRing(api, tray, ensured.keypair, ring, config.userId));
         } catch (err) {
           if (err instanceof NoSealedKeyError) throw new Error(strandedMessage());
           throw err;
@@ -311,7 +312,7 @@ function Keyed({
   const refresh = useCallback((): Promise<void> => {
     refreshing.current ??= (async () => {
       try {
-        const next = await refreshTrayRing(boot.api, held.current.tray, boot.keypair, held.current.ring);
+        const next = await refreshTrayRing(boot.api, held.current.tray, boot.keypair, held.current.ring, boot.account);
         if (next.ring !== held.current.ring) {
           held.current = next;
           setRing(next.ring);

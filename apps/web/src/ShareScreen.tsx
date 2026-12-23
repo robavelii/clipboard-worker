@@ -117,7 +117,7 @@ export function ShareScreen({
           // Re-keyed since this device last looked: fetch its copy, once. A
           // part already sent is sent again, which the server dedupes.
           if (!(err instanceof ApiRequestError && err.code === STALE_EPOCH_ERROR)) throw err;
-          await send(await syncRing(api, credentials.deviceId, ring));
+          await send(await syncRing(api, credentials, ring));
         }
         if (pendingId !== null) await deletePendingShare(pendingId).catch(() => undefined);
         setState({ phase: "saved" });
