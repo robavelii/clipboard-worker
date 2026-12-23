@@ -93,8 +93,8 @@
     { "name": "UNAUTH_LIMIT", "namespace_id": "1002", "simple": { "limit": 10, "period": 60 } }
   ],
 
-  // Hourly purge of expired, unpinned clips and their R2 objects, and of
-  // uploads no clip adopted.
+  // Hourly purge of expired, unpinned clips and their R2 objects, of uploads
+  // no clip adopted, and of expired codes, tickets and invites.
   "triggers": {
     "crons": ["17 * * * *"]
   }
