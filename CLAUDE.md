@@ -67,8 +67,6 @@ Worker unit tests (`apps/worker/test/`) call the real Worker through `SELF.fetch
 
 CI (`.github/workflows/ci.yml`) runs typecheck + unit tests, and the e2e suite against `npm run dev` followed by the Linux binary enrolling and sending a file, on every push to `main` and every PR; on `main` a `deploy` job follows. `.github/workflows/release.yml` builds and runs the five standalone binaries on their own runners for PRs that touch the agent, and on a `v*` tag publishes them with `SHA256SUMS` to a GitHub Release (decisions §29).
 
-`.github/workflows/web-check.yml` rebuilds the web app at each site's deployed commit every six hours and compares it with what the site serves (`scripts/check-web.mjs`, decisions §69), so the web build must stay reproducible: no timestamps or random ids in it.
-
 The one-command installers are `scripts/install.sh` (POSIX sh: everything in `main()`, called last, so a truncated `curl | sh` runs nothing) and `scripts/install.ps1` (PowerShell 5.1 and 7). The Worker bundles them as text (`rules` in `wrangler.jsonc`) and serves them at `/install.sh` and `/install.ps1` (`src/routes/install.ts`, in `run_worker_first`), replacing `__CLIPSYNC_URL__` with its own origin and `__CLIPSYNC_REPO__` with the `RELEASES_REPO` var. Each downloads a release archive, checks it against `SHA256SUMS`, runs `clipsync link` if not enrolled, then `clipsync install` (decisions §33). The Release workflow runs them on its macOS and Windows runners against a local copy of the job's own archive.
 
 The standalone agent is a Node single executable (`apps/agent/build-binary.mjs`): the CLI bundled as CommonJS, turned into a blob and injected into a copy of `node` with postject. It carries the Node that built it, so releases (and CI's binary job) build on Node 24, which needs macOS 13.5+, while the bundle and everything else stay runnable on Node 22 (decisions §42). Code that needs its own file path must go through `runningFile()` in `cli.ts`, because `import.meta.url` does not exist in the CommonJS bundle. A binary replaced on disk triggers the same exit-75 restart as a rebuilt bundle, so it must be replaced by rename: overwriting a running executable fails on Linux ("Text file busy").
@@ -188,6 +186,8 @@ CLIPSYNC_ADMIN_SECRET=local-dev-admin-secret node apps/server/dist/clipsync-serv
 npm run build:binary && apps/agent/dist/bin/linux-x64/clipsync serve --data ./data   # the same, from the binary
 docker build -t clipsync-server . && docker run -p 8787:8787 -v clipsync:/data -e CLIPSYNC_ADMIN_SECRET=local-dev-admin-secret clipsync-server   # and as the image
 ```
+
+`.github/workflows/web-check.yml` rebuilds the web app at each site's deployed commit every six hours and compares it with what the site serves (`scripts/check-web.mjs`, decisions §69), so the web build must stay reproducible: no timestamps or random ids in it.
 
 The `Dockerfile` (decisions §41) builds the bundle once on the builder's platform and copies it into a `node:22-bookworm-slim` runtime stage that has **no `RUN`**, so the release workflow builds arm64 without an emulator. Keep it that way: give files their mode in the build stage and copy them as entries of a directory (`COPY --from=build /out/ /`), since `COPY --chmod` onto a directory is ignored by some BuildKit versions. CI runs the e2e suite against the image; a `v*` tag publishes it to `ghcr.io/<owner>/clipsync` after the binaries pass.
 
