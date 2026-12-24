@@ -4,6 +4,12 @@ import type { ApiClient } from "@clipsync/client";
 import { createInvite, type Invite } from "@clipsync/client/invite";
 import type { Device } from "@clipsync/protocol";
 
+/** From GitHub for the hosted service, so installing never runs its code (decisions §33). */
+const INSTALLER =
+  window.location.origin === "https://clip.rfh.et"
+    ? "https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.sh"
+    : `${window.location.origin}/install.sh`;
+
 /**
  * The QR as one SVG path, built from the code's modules: no innerHTML and no
  * style attribute, so the CSP's style-src 'self' holds. Colours come from
@@ -146,7 +152,7 @@ export function AddDevice({
           <summary>Adding a computer?</summary>
           <div className="stack">
             <p className="small">
-              Install it with <code>curl -fsSL {window.location.origin}/install.sh | sh</code> (or{" "}
+              Install it with <code>curl -fsSL {INSTALLER} | sh</code> (or{" "}
               <code>clipsync link</code>), then paste the link it prints:
             </p>
             <form

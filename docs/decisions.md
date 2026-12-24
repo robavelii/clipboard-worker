@@ -974,10 +974,21 @@ Traps:
 Setting up a computer took five steps: download, check the checksum,
 unpack, link, install. Now it is one command, for each kind of shell:
 
-    curl -fsSL https://clip.rfh.et/install.sh | sh
-    irm https://clip.rfh.et/install.ps1 | iex
+    curl -fsSL https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.sh | sh
+    irm https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.ps1 | iex
 
-**Served by the Worker, filled in.** The scripts live in `scripts/` as real
+**Fetched from GitHub.** They were first documented at
+`clip.rfh.et/install.sh`, which made the server, trusted with nothing
+readable, the source of the first program each computer ran. The binaries
+and updates (§34) already came from GitHub, so now the documented command
+does too. The command is longer, and names `main` rather than a release, so
+it works today and a fix to the installer needs no release. Unfilled, the
+scripts default to `clip.rfh.et` and this repo; `CLIPSYNC_URL` names another
+server. The web app shows the GitHub command on `clip.rfh.et` and the
+server's own anywhere else: someone running a server trusts it already, and
+a fork's names the fork's releases.
+
+**Also served by the Worker, filled in.** The scripts live in `scripts/` as real
 files, which can be syntax-checked, and the Worker bundles them as text. It
 serves each with its own origin in place of `__CLIPSYNC_URL__`, so a device
 installed from a Worker links back to that Worker, whatever its domain. It

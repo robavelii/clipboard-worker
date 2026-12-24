@@ -2,15 +2,18 @@
 #
 # Installs the clipsync agent from a GitHub release, on Linux or macOS:
 #
-#   curl -fsSL https://clip.rfh.et/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.sh | sh
 #
-# The Worker serves this file with its own address and the releases repo
-# filled in (apps/worker/src/routes/install.ts). It downloads the binary for
-# this OS and CPU, checks it against the release's SHA256SUMS, links this
-# device by QR if it is not enrolled yet, then runs `clipsync install`, which
-# copies it to ~/.local/bin and starts it at every login. Re-run it to
-# upgrade. Nothing here needs root.
+# Straight from the repository it sets this device up with clip.rfh.et. Every
+# ClipSync server also serves it at /install.sh, with its own address and
+# releases repo filled in (apps/worker/src/routes/install.ts).
 #
+# It downloads the binary for this OS and CPU, checks it against the release's
+# SHA256SUMS, links this device by QR if it is not enrolled yet, then runs
+# `clipsync install`, which copies it to ~/.local/bin and starts it at every
+# login. Re-run it to upgrade. Nothing here needs root.
+#
+#   CLIPSYNC_URL=https://...   your own server instead
 #   CLIPSYNC_VERSION=v0.3.0    a release tag instead of the latest
 #   CLIPSYNC_LINK=0            install without enrolling; `clipsync link` later
 #   CLIPSYNC_DOWNLOAD_BASE=... where to fetch the archives and SHA256SUMS
@@ -24,6 +27,8 @@ main() {
 
   url="${CLIPSYNC_URL:-__CLIPSYNC_URL__}"
   repo="__CLIPSYNC_REPO__"
+  case "$url" in __*) url=https://clip.rfh.et ;; esac
+  case "$repo" in __*) repo=robavelii/clipboard-worker ;; esac
   version="${CLIPSYNC_VERSION:-latest}"
 
   case "$(uname -s)" in
