@@ -1,7 +1,7 @@
 /** Saving the agent's settings: whole or not at all, and never over somebody else's change. */
 
 import { link, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ApiClient } from "@clipsync/client";
@@ -123,4 +123,9 @@ it("logging out also removes what an interrupted save left", async () => {
   await writeFile(join(configDir(), "tray.json"), "{}");
   await clearConfig();
   expect(await readdir(configDir())).toEqual(["tray.json"]);
+});
+
+it("is in the home folder when XDG_CONFIG_HOME is set to nothing", () => {
+  vi.stubEnv("XDG_CONFIG_HOME", "");
+  expect(configDir()).toBe(join(homedir(), ".config", "clipsync"));
 });

@@ -2534,3 +2534,22 @@ size.
 
 The web app has no button to copy the suggestion. On a computer running the
 agent, it would be synced to every device and kept in history.
+
+## 70. Enrolling a machine again replaces its device
+
+Signing in, linking or pairing on a machine that was enrolled already wrote a
+new config over the old one. The old device's token and keys went with the
+file, but the server still listed it: it took one of the plan's places, and was
+handed the new key at every re-key. How the machine receives files was
+forgotten too.
+
+Now the new device keeps those settings, and the one it replaced is signed out
+with its own token (`enrol.ts`). That happens after the background service has
+moved over, or the service would see itself revoked and say so. A failure is
+reported, not fatal: the new device already works.
+
+A device of *another* account, or on another server, is left signed in, with a
+note saying so. Someone moving between accounts asked for a new sign-in here,
+not for a sign-out there. The tray panel's own credentials are dropped in that
+case, because it checks only which server they are for, and would go on showing
+the first account.
