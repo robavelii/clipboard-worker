@@ -146,8 +146,10 @@ web app asks for your passphrase each time. Unless you choose to keep ClipSync
 open, the keys are deleted within seconds of the tab closing.
 
 This limits what a script in the page can take. It doesn't make one harmless:
-while it runs it can read what you can, including a passphrase you type. After a
-re-key it can also open the copy of the new key that was sealed to this browser.
+while it runs it can read what you can, including a passphrase you type. If a
+re-key reaches the browser while it runs, it can take the new key too. The copy
+of a new key that the server keeps for a browser is deleted once the browser has
+stored the key, so a script that gets in later finds none to open.
 
 Links in clips open only
 if they are `http` or `https`. On Cloudflare it also tells browsers to use HTTPS

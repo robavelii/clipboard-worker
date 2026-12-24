@@ -16,10 +16,10 @@
 import type { Credentials } from "@clipsync/protocol";
 import { generateDeviceKeypair, lockVaultKey, type DeviceKeypair, type VaultKey } from "@clipsync/crypto";
 import { unlockVault } from "@clipsync/client/vault";
-import { refreshVaultRing, registerDeviceKey } from "@clipsync/client/rekey";
+import { NoSealedKeyError, refreshVaultRing, registerDeviceKey } from "@clipsync/client/rekey";
 import { ringOf, withKey, type LockedRing, type VaultRing } from "@clipsync/client/ring";
 import type { ApiClient } from "@clipsync/client";
-import { forgetRing, isKept, loadRing, saveRing } from "./vaultStore";
+import { forgetRing, isKept, loadRing, saveRing, shareRing } from "./vaultStore";
 
 export { sweepClosedTabs } from "./vaultStore";
 
@@ -79,7 +79,7 @@ export const keepLocked = ({ kdfSalt }: Pick<Credentials, "kdfSalt">) => (vaultK
 let moving: Promise<LockedRing | null> | null = null;
 
 /** The vault keys kept for this device, if it is unlocked. */
-export function cachedRing(creds: Pick<Credentials, "kdfSalt">): Promise<LockedRing | null> {
+export function cachedRing(creds: Pick<Credentials, "deviceId" | "kdfSalt">): Promise<LockedRing | null> {
   return (moving ??= (async () => {
     const plain = plainRing();
     if (!plain) return loadRing();
@@ -87,7 +87,7 @@ export function cachedRing(creds: Pick<Credentials, "kdfSalt">): Promise<LockedR
     const keys = await Promise.all(Object.entries(plain.keys).map(async ([epoch, key]) => [epoch, await lock(key)] as const));
     const ring: LockedRing = { current: plain.current, keys: Object.fromEntries(keys) };
     // Wiped only once the locked keys are safe: this may be the only copy.
-    if (await saveRing(ring, isPersisted())) wipePlain();
+    if (await saveRing(ring, creds.deviceId, isPersisted())) wipePlain();
     return ring;
   })().finally(() => (moving = null)));
 }
@@ -105,8 +105,12 @@ export function isPersisted(): boolean {
  * choice rather than a default. Left out, the keys stay wherever they already
  * are.
  */
-export async function cacheRing(ring: LockedRing, persist = isPersisted()): Promise<void> {
-  await saveRing(ring, persist);
+export async function cacheRing(
+  ring: LockedRing,
+  { deviceId }: Pick<Credentials, "deviceId">,
+  persist = isPersisted(),
+): Promise<void> {
+  await saveRing(ring, deviceId, persist);
   wipePlain();
 }
 
@@ -135,18 +139,18 @@ export async function unlockWithPassphrase(
   const held = await cachedRing(creds);
   const locked = await lockVaultKey(vaultKey, creds.kdfSalt);
   const ring = held ? withKey(held, epoch, locked) : ringOf(locked, epoch);
-  await cacheRing(ring, persist);
+  await cacheRing(ring, creds, persist);
   return ring;
 }
 
 /** A key received on enrolment (invite, link): the only one this device holds. */
 export async function cacheEnrolmentKey(
   vaultKey: VaultKey,
-  { kdfSalt, keyEpoch }: Pick<Credentials, "kdfSalt" | "keyEpoch">,
+  creds: Pick<Credentials, "deviceId" | "kdfSalt" | "keyEpoch">,
   persist?: boolean,
 ): Promise<LockedRing> {
-  const ring = ringOf(await lockVaultKey(vaultKey, kdfSalt), keyEpoch ?? 0);
-  await cacheRing(ring, persist);
+  const ring = ringOf(await lockVaultKey(vaultKey, creds.kdfSalt), creds.keyEpoch ?? 0);
+  await cacheRing(ring, creds, persist);
   return ring;
 }
 
@@ -203,6 +207,9 @@ async function forgetDeviceKey(deviceId: string): Promise<void> {
  * it missed. Returns the ring to use, cached. Throws NoSealedKeyError when a
  * re-key left this device out; a passphrase unlock is then the way back.
  *
+ * Once every tab has the new key the server's copy is deleted, so that a
+ * script that gets into the page later has none to open (decisions §20).
+ *
  * A browser without IndexedDB (some private modes) registers nothing and so
  * gets no sealed copy; it too falls back to the passphrase.
  */
@@ -218,7 +225,20 @@ export async function syncRing(
   } catch (err) {
     if (keypair) throw err; // the network, not IndexedDB
   }
-  const next = await refreshVaultRing(api, keypair, deviceId, ring, userId, keepLocked({ kdfSalt }));
-  if (next !== ring) await cacheRing(next);
+  const refresh = (held: LockedRing) =>
+    refreshVaultRing(api, keypair, deviceId, held, userId, keepLocked({ kdfSalt }), async (all) => {
+      await cacheRing(all, { deviceId });
+      return shareRing(all, deviceId).catch(() => false);
+    });
+  let next: LockedRing;
+  try {
+    next = await refresh(ring);
+  } catch (err) {
+    // Another tab may have collected it, and left it in this one's entry.
+    const stored = err instanceof NoSealedKeyError ? await loadRing() : null;
+    if (!stored || stored.current <= ring.current) throw err;
+    next = await refresh({ current: stored.current, keys: { ...ring.keys, ...stored.keys } });
+  }
+  if (next !== ring) await cacheRing(next, { deviceId });
   return next;
 }

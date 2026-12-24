@@ -106,6 +106,22 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
   })
 
   /**
+   * A browser has stored the keys in its sealed copies, up to this epoch, and
+   * wants none left for a script in its page to open (decisions §20). A re-key
+   * since then has made a newer copy, which stays.
+   */
+  .delete("/sealed", async (c) => {
+    const through = c.req.query("through") ?? "";
+    if (!/^\d{1,9}$/.test(through)) {
+      throw new HTTPException(400, { message: "through must be the epoch of the newest key you hold" });
+    }
+    await c.env.DB.prepare("DELETE FROM sealed_vault_keys WHERE device_id = ? AND epoch <= ?")
+      .bind(c.var.device.deviceId, Number(through))
+      .run();
+    return c.json({ ok: true });
+  })
+
+  /**
    * Re-key: move the account to a fresh vault key.
    *
    * Needs the current passphrase's proof, like a passphrase change, because

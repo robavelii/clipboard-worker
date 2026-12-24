@@ -21,6 +21,8 @@ const lockName = (id: string) => `clipsync-vault:${id}`;
 
 interface Entry {
   ring: LockedRing;
+  /** The device whose keys these are: a tab may have been paired as another. */
+  device: string;
   /** For every tab, until told otherwise; not only the one that made it. */
   kept: boolean;
 }
@@ -76,13 +78,13 @@ export async function loadRing(): Promise<LockedRing | null> {
 }
 
 /** Store `ring` in place of what this tab had. False if the browser can't. */
-export async function saveRing(ring: LockedRing, kept: boolean): Promise<boolean> {
+export async function saveRing(ring: LockedRing, device: string, kept: boolean): Promise<boolean> {
   const store = kept ? localStorage : sessionStorage;
   const id = store.getItem(ID_KEY) ?? crypto.randomUUID();
   // Before the entry, so that no clean-up sees one that nobody holds.
   if (!kept) hold(id);
   try {
-    await withRings("readwrite", (rings) => rings.put({ ring, kept } satisfies Entry, id));
+    await withRings("readwrite", (rings) => rings.put({ ring, device, kept } satisfies Entry, id));
   } catch {
     forgetRing();
     unstored = ring;
@@ -95,6 +97,33 @@ export async function saveRing(ring: LockedRing, kept: boolean): Promise<boolean
   other.removeItem(ID_KEY);
   if (replaced) await remove(replaced);
   return true;
+}
+
+/**
+ * Give this device's other tabs the keys in `ring` that they lack: one that is
+ * asleep would otherwise find that the server's copy has been deleted. In one
+ * transaction, so a tab saving its own at that moment loses nothing. False if
+ * this tab's own keys aren't in the store, and so are only in its memory.
+ */
+export async function shareRing(ring: LockedRing, device: string): Promise<boolean> {
+  const own = sessionStorage.getItem(ID_KEY) ?? localStorage.getItem(ID_KEY);
+  let stored = false;
+  await withRings("readwrite", (rings) => {
+    const all = rings.openCursor();
+    all.onsuccess = () => {
+      const at = all.result;
+      if (!at) return;
+      const entry = at.value as Entry;
+      if (entry.device === device) {
+        const keys = { ...ring.keys, ...entry.ring.keys };
+        at.update({ ...entry, ring: { current: Math.max(ring.current, entry.ring.current), keys } } satisfies Entry);
+        stored ||= at.key === own;
+      }
+      at.continue();
+    };
+    return all;
+  });
+  return stored;
 }
 
 /** Nothing can load the ring once this returns; its entry goes just after. */
