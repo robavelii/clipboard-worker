@@ -398,6 +398,12 @@ function Workspace({
     },
     [applyEvent, keys, onRefreshRing, refreshDevices],
   );
+  // The same for a clip found by loading the list: a tab that was asleep, or
+  // on another screen, never hears of the re-key.
+  const behind = clips.some((clip) => clip.keyEpoch > keys.current);
+  useEffect(() => {
+    if (behind) void onRefreshRing();
+  }, [behind, onRefreshRing]);
   const { status, connected, clockOffsetMs } = useSync(api, onEvent);
   // A fast clock makes a device ignore others' clips; the history here ignores none.
   const slowClock = clockOffsetMs !== null && clockOffsetMs < 0 ? clockWarning(clockOffsetMs) : null;
