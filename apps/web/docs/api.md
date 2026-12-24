@@ -63,6 +63,7 @@ plaintext, but it never decrypts anything either. Treat the wire types in
 | POST | `/api/vault/auth` | register a passphrase proof (older accounts; first one wins) |
 | POST | `/api/vault/rotate` | re-key: new epoch, new wrapped key, a sealed copy per device |
 | GET | `/api/vault/sealed` | this device's sealed copies of newer keys |
+| DELETE | `/api/vault/sealed?through=<epoch>` | delete them, up to that epoch, once stored |
 
 ## Recovery key
 

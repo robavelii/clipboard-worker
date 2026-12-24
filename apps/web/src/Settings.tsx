@@ -8,7 +8,7 @@ import { DecryptError } from "@clipsync/crypto";
 import type { AccountPlan, BlobUsageResponse, Credentials, Device, WhoAmI } from "@clipsync/protocol";
 import { NewPassphrase, NONE_CHOSEN, passphraseProblem } from "./NewPassphrase";
 import { RecoveryPanel } from "./Recovery";
-import { cacheRing, isPersisted, keepLocked } from "./session";
+import { cacheRing, isPersisted, keepLocked, syncRing } from "./session";
 import { ago, bytes } from "./time";
 
 export type Section = "devices" | "security" | "account" | "plan";
@@ -302,7 +302,7 @@ function SecuritySection({ api, creds, ring, onRing, rekeyFor }: Props & { rekey
       <Group title="Recovery key">
         <RecoveryPanel api={api} account={creds.userId} kdfSalt={creds.kdfSalt} vaultKey={currentKey(ring)} embedded />
       </Group>
-      <KeepUnlocked ring={ring} />
+      <KeepUnlocked creds={creds} ring={ring} />
       <Rekey api={api} creds={creds} ring={ring} onRing={onRing} open={rekeyFor !== null} reason={rekeyFor} />
     </>
   );
@@ -362,7 +362,7 @@ function ChangePassphrase({ api, creds }: { api: ApiClient; creds: Credentials }
   );
 }
 
-function KeepUnlocked({ ring }: { ring: LockedRing }) {
+function KeepUnlocked({ creds, ring }: Pick<Props, "creds" | "ring">) {
   const [persisted, setPersisted] = useState(isPersisted);
   return (
     <Group
@@ -376,7 +376,7 @@ function KeepUnlocked({ ring }: { ring: LockedRing }) {
           checked={persisted}
           onChange={(e) => {
             // A browser that can't store keys can't keep them: show what is so.
-            void cacheRing(ring, e.target.checked).then(() => setPersisted(isPersisted()));
+            void cacheRing(ring, creds, e.target.checked).then(() => setPersisted(isPersisted()));
           }}
         />
         <span>Stay open after the tab closes</span>
@@ -437,7 +437,9 @@ function Rekey({
           devices,
           keep: keepLocked(creds),
           onRotated: async (next) => {
-            await cacheRing(next);
+            await cacheRing(next, creds);
+            // This browser was sealed a copy like the rest: don't leave it there.
+            await syncRing(api, creds, next).catch(() => undefined);
             onRing(next);
             setPhase("moving");
           },

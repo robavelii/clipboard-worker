@@ -1,7 +1,8 @@
 import "fake-indexeddb/auto";
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { generateVaultKey, isSameVaultKey, type LockedVaultKey } from "@clipsync/crypto";
+import { generateVaultKey, isSameVaultKey, sealVaultKeyForDevice, type LockedVaultKey } from "@clipsync/crypto";
+import type { ApiClient } from "@clipsync/client";
 import { currentKey } from "@clipsync/client/ring";
 import type { Credentials } from "@clipsync/protocol";
 
@@ -106,10 +107,10 @@ describe("the vault key in a browser", () => {
   it("moves when a browser starts or stops keeping it", async () => {
     const page = await tab();
     const ring = await page.cacheEnrolmentKey(generateVaultKey(), creds, false);
-    await page.cacheRing(ring, true);
+    await page.cacheRing(ring, creds, true);
     expect(page.isPersisted()).toBe(true);
     expect(await entries()).toHaveLength(1);
-    await page.cacheRing(ring, false);
+    await page.cacheRing(ring, creds, false);
     expect(page.isPersisted()).toBe(false);
     expect(await entries()).toHaveLength(1);
     expect(await page.cachedRing(creds)).not.toBeNull();
@@ -230,5 +231,105 @@ describe("keys left by a closed tab", () => {
     closeTabs();
     await serviceWorker([{ url: "https://clip.test/docs/agent" }])();
     expect(await entries()).toHaveLength(1);
+  });
+});
+
+describe("a re-key, in a browser with several tabs", () => {
+  /** A server that holds one sealed copy per re-key until it is told to delete them. */
+  function server(deviceId = creds.deviceId) {
+    let publicKey = "";
+    let epoch = 0;
+    let copies: { epoch: number; sealed: string }[] = [];
+    const api = {
+      setDeviceKey: async (body: { publicKey: string }) => {
+        publicKey = body.publicKey;
+        return { ok: true };
+      },
+      sealedVaultKey: async () => ({
+        epoch,
+        sealed: copies.find((c) => c.epoch === epoch)?.sealed ?? null,
+        earlier: copies.filter((c) => c.epoch < epoch),
+      }),
+      forgetSealedKeys: async (through: number) => {
+        copies = copies.filter((c) => c.epoch > through);
+        return { ok: true };
+      },
+    } as unknown as ApiClient;
+    const rekey = async () => {
+      const vaultKey = generateVaultKey();
+      epoch += 1;
+      copies.push({ epoch, sealed: await sealVaultKeyForDevice({ deviceId, publicKey }, epoch, vaultKey) });
+      return vaultKey;
+    };
+    return { api, rekey, copies: () => copies.length };
+  }
+  type Page = Awaited<ReturnType<typeof tab>>;
+  /** Tabs share this process's globals, so one is brought to the front to act. */
+  const inTab = <T>(page: Page, run: () => Promise<T>) => {
+    vi.stubGlobal("sessionStorage", page.session);
+    return run();
+  };
+  async function twoTabs() {
+    const first = generateVaultKey();
+    const { api, ...rest } = server();
+    const a = await tab();
+    const ringA = await a.cacheEnrolmentKey(first, creds, false);
+    const b = await tab();
+    const ringB = await b.cacheEnrolmentKey(first, creds, false);
+    await inTab(a, () => a.syncRing(api, creds, ringA));
+    return { api, ...rest, first, a, ringA, b, ringB };
+  }
+
+  it("leaves no copy on the server, and every tab with the new key", async () => {
+    const { api, rekey, copies, a, ringA, b, ringB } = await twoTabs();
+    const second = await rekey();
+    const nextA = await inTab(a, () => a.syncRing(api, creds, ringA));
+    expect(await isSameVaultKey(currentKey(nextA), second)).toBe(true);
+    expect(copies()).toBe(0);
+    // Asleep until now, with the old keys in memory.
+    const nextB = await inTab(b, () => b.syncRing(api, creds, ringB));
+    expect(nextB.current).toBe(1);
+    expect(await isSameVaultKey(currentKey(nextB), second)).toBe(true);
+  });
+
+  it("lets a tab that slept through two of them take the second itself", async () => {
+    const { api, rekey, a, ringA, b, ringB } = await twoTabs();
+    await rekey();
+    const nextA = await inTab(a, () => a.syncRing(api, creds, ringA));
+    await rekey();
+    await inTab(a, () => a.syncRing(api, creds, nextA));
+    const nextB = await inTab(b, () => b.syncRing(api, creds, ringB));
+    expect(Object.keys(nextB.keys)).toEqual(["0", "1", "2"]);
+  });
+
+  it("gives nothing to a tab that was another device", async () => {
+    const { api, rekey, a, ringA } = await twoTabs();
+    const other = { ...creds, deviceId: "dev_old" };
+    const old = await tab();
+    const oldRing = await old.cacheEnrolmentKey(generateVaultKey(), other, false);
+    await rekey();
+    await inTab(a, () => a.syncRing(api, creds, ringA));
+    expect((await inTab(old, () => old.cachedRing(other)))!.current).toBe(oldRing.current);
+  });
+
+  it("keeps the copy while this tab's keys are not in the store", async () => {
+    const { api, rekey, copies, a, ringA } = await twoTabs();
+    await rekey();
+    const real = indexedDB;
+    vi.stubGlobal("indexedDB", {
+      open: (name: string, version: number) => {
+        if (name === "clipsync-vault") throw new Error("the store is broken");
+        return real.open(name, version);
+      },
+    });
+    expect((await inTab(a, () => a.syncRing(api, creds, ringA))).current).toBe(1);
+    expect(copies()).toBe(1);
+  });
+
+  it("that left this browser out still says so", async () => {
+    const { api, rekey, a, ringA } = await twoTabs();
+    await rekey();
+    await api.forgetSealedKeys(1);
+    await expect(inTab(a, () => a.syncRing(api, creds, ringA))).rejects.toThrow(/without a copy for this device/);
   });
 });

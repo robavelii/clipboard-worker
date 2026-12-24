@@ -492,9 +492,19 @@ an unused entry until then. One with no IndexedDB (some private windows) holds
 its keys in memory, and a reload asks for the passphrase.
 
 **What it doesn't do.** A script in the page can use the keys while it runs,
-and read what is typed there, the passphrase included. After a re-key it can
-also open this browser's copy of the new vault key, as the page itself must
-(§22). And the page's code still comes from the server.
+and read what is typed there, the passphrase included. If a re-key arrives while
+it runs, it can open this browser's copy of the new vault key, as the page
+itself must (§22). And the page's code still comes from the server.
+
+**A collected copy is deleted.** The server kept each device's copies of the
+last sixteen keys, so a script could fetch and open one long after the re-key,
+and have the vault key itself after all. A browser now deletes its own
+(`DELETE /api/vault/sealed`) once the keys are stored. Its other tabs are the
+same device and may be asleep with the old key, so the tab that collects a key
+first puts it in the entry of each of them, and one that finds no copy looks in
+its own entry before it asks for the passphrase. If this tab's keys can't be
+stored, the copy stays. The agent and the tray don't do this: their key to open
+a copy sits in the same file as the vault keys.
 
 Trap: the worker hears that a page is closing while the page still holds its
 lock, so looking at once finds nothing to delete.

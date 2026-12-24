@@ -89,6 +89,10 @@ export class NoSealedKeyError extends Error {
  * a "d2." copy can't be opened without. Returns the ring as it was when there is nothing
  * newer. Then vouches for this device's key under the new one, which the
  * device that ran the re-key may not have been able to do.
+ *
+ * `store`, for a device that must not leave its copies on the server, saves
+ * the ring; if it resolves true, they are deleted (decisions §20). It is
+ * called only while there are some, even when the ring is not new.
  */
 export function refreshVaultRing(
   api: ApiClient,
@@ -104,6 +108,7 @@ export function refreshVaultRing<K extends HeldVaultKey>(
   ring: VaultRing<K>,
   account: string,
   keep: Keep<K>,
+  store?: (ring: VaultRing<K>) => Promise<boolean>,
 ): Promise<VaultRing<K>>;
 export async function refreshVaultRing<K extends HeldVaultKey>(
   api: ApiClient,
@@ -112,9 +117,18 @@ export async function refreshVaultRing<K extends HeldVaultKey>(
   ring: VaultRing<K>,
   account: string,
   keep: Keep<K> = (vaultKey) => vaultKey as K,
+  store?: (ring: VaultRing<K>) => Promise<boolean>,
 ): Promise<VaultRing<K>> {
   const { epoch, sealed, earlier = [] } = await api.sealedVaultKey();
-  if (ring.keys[String(epoch)]) return ring;
+  // Best effort: a server from before this has no such route, and what stays
+  // is asked about again at the next start.
+  const collected = async (held: VaultRing<K>) => {
+    if (store && (sealed || earlier.length) && (await store(held))) {
+      await api.forgetSealedKeys(epoch).catch(() => undefined);
+    }
+    return held;
+  };
+  if (ring.keys[String(epoch)]) return collected(ring);
   if (!sealed || !keypair) throw new NoSealedKeyError(epoch);
   const missed = earlier.filter((copy) => copy.epoch > ring.current && copy.epoch < epoch);
   let next = ring;
@@ -133,7 +147,7 @@ export async function refreshVaultRing<K extends HeldVaultKey>(
   if (next.current !== epoch) throw new NoSealedKeyError(epoch);
   // Best effort: the key is what matters, and each start registers it again.
   await registerDeviceKey(api, keypair.publicKey, { account, deviceId, ring: next }).catch(() => undefined);
-  return next;
+  return collected(next);
 }
 
 export interface ReencryptResult {
