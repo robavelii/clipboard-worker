@@ -33,6 +33,8 @@ describe("codes mailed to one address", () => {
     for (let i = 0; i < 10; i++) expect(await signupCode(email)).toBe(202);
     expect(await signupCode(email)).toBe(429);
     expect(mailsTo(email)).toHaveLength(10);
+    const refused = await api("/api/signup/email", { method: "POST", body: { email } });
+    expect(await refused.json()).toMatchObject({ message: "no more codes for this address today -- try again tomorrow" });
     expect(await signupCode(address())).toBe(202);
 
     const code = /\b(\d{6})\b/.exec(mailsTo(email).at(-1)!.text)![1]!;

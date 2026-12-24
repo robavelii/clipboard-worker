@@ -85,7 +85,7 @@ export function Settings(props: Props) {
               }}
             />
           )}
-          {section === "security" && <SecuritySection {...props} rekeyFor={rekeyFor} />}
+          {section === "security" && <SecuritySection {...props} rekeyFor={rekeyFor} onRekeyed={() => setRekeyFor(null)} />}
           {section === "account" && <AccountSection {...props} />}
           {section === "plan" && <PlanSection api={props.api} />}
         </div>
@@ -295,7 +295,7 @@ function DevicesSection({ api, creds, onSignOut, onRekey }: Props & { onRekey: (
 
 /* ---------- Security ---------- */
 
-function SecuritySection({ api, creds, ring, onRing, rekeyFor }: Props & { rekeyFor: string | null }) {
+function SecuritySection({ api, creds, ring, onRing, rekeyFor, onRekeyed }: Props & { rekeyFor: string | null; onRekeyed: () => void }) {
   return (
     <>
       <ChangePassphrase api={api} creds={creds} />
@@ -303,7 +303,7 @@ function SecuritySection({ api, creds, ring, onRing, rekeyFor }: Props & { rekey
         <RecoveryPanel api={api} account={creds.userId} kdfSalt={creds.kdfSalt} vaultKey={currentKey(ring)} embedded />
       </Group>
       <KeepUnlocked creds={creds} ring={ring} />
-      <Rekey api={api} creds={creds} ring={ring} onRing={onRing} open={rekeyFor !== null} reason={rekeyFor} />
+      <Rekey api={api} creds={creds} ring={ring} onRing={onRing} open={rekeyFor !== null} reason={rekeyFor} onRekeyed={onRekeyed} />
     </>
   );
 }
@@ -392,6 +392,7 @@ function Rekey({
   onRing,
   open: openAtFirst,
   reason,
+  onRekeyed,
 }: {
   api: ApiClient;
   creds: Credentials;
@@ -399,6 +400,8 @@ function Rekey({
   onRing: (ring: LockedRing) => void;
   open: boolean;
   reason: string | null;
+  /** Done, so that coming back here doesn't suggest it again. */
+  onRekeyed: () => void;
 }) {
   const [open, setOpen] = useState(openAtFirst);
   const [passphrase, setPassphrase] = useState("");
@@ -449,6 +452,7 @@ function Rekey({
       setResult({ reencrypted: done.reencrypted, unreadable: done.unreadable, unsealed: done.unsealed.map((d) => d.name) });
       setOpen(false);
       setPassphrase("");
+      onRekeyed();
     } catch (err) {
       setError(message(err));
     } finally {
