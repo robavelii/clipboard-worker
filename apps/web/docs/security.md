@@ -135,9 +135,21 @@ one is taken only to someone who has the code mailed to it, or an invite.
 ## The web app
 
 The web app is served with a strict Content Security Policy (this origin only,
-no inline script or style), refuses to be framed, and sends no referrer. A phone
-can keep the vault key in browser storage, so script injection is the attack
-that matters, and those headers are there to stop it. Links in clips open only
+no inline script or style), refuses to be framed, and sends no referrer. Script
+injection is the attack that matters, and those headers are there to stop it.
+
+The browser doesn't store the vault key. It keeps the keys derived from it that
+read and write clips, in a form that a page can use but the browser won't give
+out, so they can't be copied to another machine by a script or by someone at
+the keyboard. Adding or approving a device needs the vault key itself, so the
+web app asks for your passphrase each time. Unless you choose to keep ClipSync
+open, the keys are deleted within seconds of the tab closing.
+
+This limits what a script in the page can take. It doesn't make one harmless:
+while it runs it can read what you can, including a passphrase you type. After a
+re-key it can also open the copy of the new key that was sealed to this browser.
+
+Links in clips open only
 if they are `http` or `https`. On Cloudflare it also tells browsers to use HTTPS
 only; behind your own proxy, add `Strict-Transport-Security` there if everything
 else on that host is on HTTPS too.

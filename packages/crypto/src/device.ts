@@ -23,6 +23,7 @@
  */
 
 import { fromBase64Url, toBase64Url } from "./base64";
+import type { HeldVaultKey } from "./locked";
 import { createEcdhKeypair, CURVE, ecdhAesKey, type EcdhKeypair } from "./ecdh";
 
 export const DEVICE_SEAL_PREFIX = "d1";
@@ -90,11 +91,16 @@ function sealInfo(
 }
 
 /** What a "d2." copy takes from the vault key it replaces. */
-async function saltFrom(previousKey: string): Promise<Uint8Array<ArrayBuffer>> {
-  const source = await crypto.subtle.importKey("raw", fromBase64Url(previousKey), "HKDF", false, ["deriveBits"]);
+export async function chainKey(previousKey: HeldVaultKey): Promise<CryptoKey> {
+  if (typeof previousKey !== "string") return previousKey.chain;
+  const source = await crypto.subtle.importKey("raw", fromBase64Url(previousKey), "HKDF", false, ["deriveKey"]);
   const info = new TextEncoder().encode("clipsync:rekey-from:v1");
-  return new Uint8Array(
-    await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info }, source, 256),
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info },
+    source,
+    { name: "HMAC", hash: "SHA-256", length: 256 },
+    false,
+    ["sign"],
   );
 }
 
@@ -110,14 +116,14 @@ export async function sealVaultKeyForDevice(
   device: { deviceId: string; publicKey: string },
   epoch: number,
   vaultKey: string,
-  previousKey?: string,
+  previousKey?: HeldVaultKey,
 ): Promise<string> {
   const ephemeral = await createEcdhKeypair(false);
   const key = await ecdhAesKey(
     ephemeral.privateKey,
     device.publicKey,
     sealInfo(previousKey ? "v2" : "v1", device.deviceId, epoch, device.publicKey, ephemeral.publicKey),
-    previousKey ? await saltFrom(previousKey) : undefined,
+    previousKey ? await chainKey(previousKey) : undefined,
   );
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
   const ct = await crypto.subtle.encrypt(
@@ -139,7 +145,7 @@ export async function openVaultKeyForDevice(
   deviceId: string,
   epoch: number,
   sealed: string,
-  previousKey?: string,
+  previousKey?: HeldVaultKey,
 ): Promise<string> {
   const parts = sealed.split(".");
   const chained = parts[0] === REKEY_SEAL_PREFIX;
@@ -155,7 +161,7 @@ export async function openVaultKeyForDevice(
       keypair.privateKey,
       ephemeralPublicKey,
       sealInfo(chained ? "v2" : "v1", deviceId, epoch, keypair.publicKey, ephemeralPublicKey),
-      chained ? await saltFrom(previousKey!) : undefined,
+      chained ? await chainKey(previousKey!) : undefined,
     );
     const raw = await crypto.subtle.decrypt(
       { name: "AES-GCM", iv: fromBase64Url(iv) },

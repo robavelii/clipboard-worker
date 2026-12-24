@@ -14,31 +14,36 @@ import {
   openClip,
   sealClip,
   vaultKeysFrom,
+  type HeldVaultKey,
+  type LockedVaultKey,
   type VaultKey,
   type VaultKeys,
 } from "@clipsync/crypto";
 import type { Clip, ClipType } from "@clipsync/protocol";
 
-export interface VaultRing {
+export interface VaultRing<K extends HeldVaultKey = VaultKey> {
   /** The epoch new clips are written under. */
   current: number;
   /** Every key this device holds, by epoch (keys are JSON-safe strings). */
-  keys: Record<string, VaultKey>;
+  keys: Record<string, K>;
 }
 
-export function ringOf(vaultKey: VaultKey, epoch = 0): VaultRing {
+/** The keys of a browser, which it can use but not read (decisions §20). */
+export type LockedRing = VaultRing<LockedVaultKey>;
+
+export function ringOf<K extends HeldVaultKey>(vaultKey: K, epoch = 0): VaultRing<K> {
   return { current: epoch, keys: { [String(epoch)]: vaultKey } };
 }
 
 /** Add a key; it becomes current if it is the newest. */
-export function withKey(ring: VaultRing, epoch: number, vaultKey: VaultKey): VaultRing {
+export function withKey<K extends HeldVaultKey>(ring: VaultRing<K>, epoch: number, vaultKey: K): VaultRing<K> {
   return {
     current: Math.max(ring.current, epoch),
     keys: { ...ring.keys, [String(epoch)]: vaultKey },
   };
 }
 
-export function currentKey(ring: VaultRing): VaultKey {
+export function currentKey<K extends HeldVaultKey>(ring: VaultRing<K>): K {
   const key = ring.keys[String(ring.current)];
   if (!key) throw new Error(`no vault key for the current epoch ${ring.current}`);
   return key;
@@ -53,10 +58,10 @@ export interface RingKeys {
   byEpoch: ReadonlyMap<number, VaultKeys>;
 }
 
-export async function ringKeysFrom(ring: VaultRing, kdfSalt: string): Promise<RingKeys> {
+export async function ringKeysFrom(ring: VaultRing<HeldVaultKey>, kdfSalt: string): Promise<RingKeys> {
   const entries = await Promise.all(
     Object.entries(ring.keys).map(
-      async ([epoch, key]) => [Number(epoch), await vaultKeysFrom(key, kdfSalt)] as const,
+      async ([epoch, key]) => [Number(epoch), typeof key === "string" ? await vaultKeysFrom(key, kdfSalt) : key] as const,
     ),
   );
   return { current: ring.current, byEpoch: new Map(entries) };

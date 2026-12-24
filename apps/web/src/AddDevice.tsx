@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import type { ApiClient } from "@clipsync/client";
 import { createInvite, type Invite } from "@clipsync/client/invite";
 import type { Device } from "@clipsync/protocol";
+import { VaultKeyForm, type OpenVaultKey } from "./VaultKeyForm";
 
 /** From GitHub for the hosted service, so installing never runs its code (decisions §33). */
 const INSTALLER =
@@ -42,22 +43,22 @@ function minutesLeft(at: number): number {
  * Adding a device, QR first (decisions §52): this browser makes a one-scan
  * invite, the same as `clipsync invite`, and shows it as a code the phone's
  * camera opens. The phone gets the vault key from the code itself, so nobody
- * types the passphrase. A computer can paste a link from `clipsync link`, or
- * fall back to a pairing code.
+ * types the passphrase there. It is typed here, for each code: this browser
+ * can't read its own vault key (decisions §20). A computer can paste a link
+ * from `clipsync link`, or fall back to a pairing code.
  */
 export function AddDevice({
   api,
-  vaultKey,
+  openVaultKey,
   devices,
   onClose,
 }: {
   api: ApiClient;
-  vaultKey: string;
+  openVaultKey: OpenVaultKey;
   devices: Device[];
   onClose: () => void;
 }) {
   const [invite, setInvite] = useState<Invite | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now());
   const [joined, setJoined] = useState<string | null>(null);
   const [other, setOther] = useState(false);
@@ -65,15 +66,13 @@ export function AddDevice({
   const [pairCode, setPairCode] = useState<string | null>(null);
   const known = useRef(new Set(devices.map((d) => d.id)));
 
-  const make = useCallback(() => {
-    setError(null);
-    setInvite(null);
+  async function make(vaultKey: string) {
     // The API answers on this origin; the link names it so the phone opens it here.
-    createInvite(api, window.location.origin, vaultKey).then(setInvite, (err: unknown) =>
-      setError(err instanceof Error ? err.message : String(err)),
-    );
-  }, [api, vaultKey]);
-  useEffect(make, [make]);
+    const made = await createInvite(api, window.location.origin, vaultKey);
+    setNow(Date.now());
+    setCopied(false);
+    setInvite(made);
+  }
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 10_000);
@@ -86,7 +85,7 @@ export function AddDevice({
     if (fresh) setJoined(fresh.name);
   }, [devices]);
 
-  const expired = invite !== null && invite.expiresAt <= now;
+  const live = invite !== null && invite.expiresAt > now ? invite : null;
   const [copied, setCopied] = useState(false);
 
   return (
@@ -100,48 +99,55 @@ export function AddDevice({
 
       {joined ? (
         <p className="ok">
-          <strong>{joined}</strong> joined. It has your clipboard now, and nobody typed the passphrase.
+          <strong>{joined}</strong> joined. It has your clipboard now, and was never told the passphrase.
         </p>
       ) : (
-        <div className="adddevice-body">
-          <div className="qrbox">
-            {invite && !expired ? (
-              <QrSvg text={invite.url} label="QR code that adds a phone to ClipSync" />
-            ) : (
-              <div className="qr qr-wait" aria-hidden="true" />
-            )}
-          </div>
+        <div className={live ? "adddevice-body" : undefined}>
+          {live && (
+            <div className="qrbox">
+              <QrSvg text={live.url} label="QR code that adds a phone to ClipSync" />
+            </div>
+          )}
           <div className="adddevice-text">
-            <p>
-              <strong>Point your phone’s camera at the code</strong> and open the link. It joins straight away, with
-              no passphrase to type.
-            </p>
-            {error && <p className="error">{error}</p>}
-            {!invite && !error && <p className="muted small">Making a code…</p>}
-            {invite && !expired && (
-              <p className="muted small">
-                Works once, for {minutesLeft(invite.expiresAt)} more minute{minutesLeft(invite.expiresAt) === 1 ? "" : "s"}.
-                Anyone who scans it gets your clipboard, so show it only to your own phone.
-              </p>
-            )}
-            {(expired || error) && (
-              <div className="row">
-                <button type="button" className="primary" onClick={make}>
-                  Make a new code
-                </button>
-              </div>
-            )}
-            {invite && !expired && (
-              <div className="row">
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(invite.url).then(() => setCopied(true), () => setCopied(false));
-                  }}
-                >
-                  {copied ? "Link copied" : "Copy the link instead"}
-                </button>
-              </div>
+            {live ? (
+              <>
+                <p>
+                  <strong>Point your phone’s camera at the code</strong> and open the link. It joins straight away,
+                  with no passphrase to type there.
+                </p>
+                <p className="muted small">
+                  Works once, for {minutesLeft(live.expiresAt)} more minute{minutesLeft(live.expiresAt) === 1 ? "" : "s"}.
+                  Anyone who scans it gets your clipboard, so show it only to your own phone.
+                </p>
+                <div className="row">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(live.url).then(() => setCopied(true), () => setCopied(false));
+                    }}
+                  >
+                    {copied ? "Link copied" : "Copy the link instead"}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p>
+                  {invite
+                    ? "That code has expired. Enter your passphrase to make a new one."
+                    : "Enter your passphrase to show a code your phone’s camera can scan."}
+                </p>
+                <VaultKeyForm
+                  open={openVaultKey}
+                  use={make}
+                  action={invite ? "Make a new code" : "Show the code"}
+                  busyLabel="Making a code…"
+                  autoFocus
+                />
+                <p className="muted small">
+                  If this browser joined by QR, it was never told the passphrase: use the one you chose for the account.
+                </p>
+              </>
             )}
           </div>
         </div>

@@ -12,6 +12,7 @@
  */
 
 import { fromBase64Url, toBase64Url } from "./base64";
+import type { HeldVaultKey } from "./locked";
 
 export const KEY_VOUCHER_PREFIX = "m1";
 
@@ -27,7 +28,8 @@ export interface VouchedKey {
   publicKey: string;
 }
 
-async function voucherKey(vaultKey: string): Promise<CryptoKey> {
+export async function voucherKey(vaultKey: HeldVaultKey): Promise<CryptoKey> {
+  if (typeof vaultKey !== "string") return vaultKey.voucher;
   const source = await crypto.subtle.importKey("raw", fromBase64Url(vaultKey), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
     {
@@ -49,14 +51,14 @@ function message({ kind, account, id, epoch, publicKey }: VouchedKey) {
 }
 
 /** Vouch, as a holder of `vaultKey`, that `key` is what it says. */
-export async function vouchForKey(vaultKey: string, key: VouchedKey): Promise<string> {
+export async function vouchForKey(vaultKey: HeldVaultKey, key: VouchedKey): Promise<string> {
   const mac = await crypto.subtle.sign("HMAC", await voucherKey(vaultKey), message(key));
   return `${KEY_VOUCHER_PREFIX}.${toBase64Url(new Uint8Array(mac))}`;
 }
 
 /** Whether a holder of `vaultKey` vouched for exactly this key. False for a missing voucher. */
 export async function verifyKeyVoucher(
-  vaultKey: string,
+  vaultKey: HeldVaultKey,
   key: VouchedKey,
   voucher: string | null | undefined,
 ): Promise<boolean> {

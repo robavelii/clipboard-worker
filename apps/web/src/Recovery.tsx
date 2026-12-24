@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
 import { removeRecoveryKey, setUpRecovery } from "@clipsync/client/recovery";
-import { DecryptError, type VaultKey } from "@clipsync/crypto";
+import { DecryptError, type HeldVaultKey } from "@clipsync/crypto";
 import type { RecoveryStatus } from "@clipsync/protocol";
 import { RecoveryKeyCard } from "./screens";
 
@@ -33,7 +33,7 @@ export function RecoveryPanel({
   api: ApiClient;
   account: string;
   kdfSalt: string;
-  vaultKey: VaultKey;
+  vaultKey: HeldVaultKey;
   onClose?: () => void;
   /** Inside Settings: no frame, heading or close button of its own. */
   embedded?: boolean;
