@@ -494,7 +494,7 @@ function Rekey({
               <RecipientList devices={recipients.receive} self={creds.deviceId} />
               {recipients.left.length > 0 && (
                 <>
-                  <p>These don’t, because this browser can’t check their keys. To include one, open ClipSync on it, then come back here. Otherwise it must be added again:</p>
+                  <p>These don’t, because this browser can’t check their keys. To include one, open ClipSync on it, then open this form again. Otherwise it must be added again:</p>
                   <RecipientList devices={recipients.left} self={creds.deviceId} />
                 </>
               )}
