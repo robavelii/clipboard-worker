@@ -98,7 +98,7 @@ export async function unlockVault(
   const vaultKey = isNewAccount ? generateVaultKey() : opened.legacyVaultKey;
   try {
     await api.putVaultKey({
-      wrappedVaultKey: await wrapVaultKey(opened.kek, vaultKey),
+      wrappedVaultKey: await wrapVaultKey(opened.kek, vaultKey, { account: userId, epoch: keyEpoch ?? 0 }),
       kdf,
       authHash: await authHashOf(opened.authProof),
     });
@@ -131,7 +131,7 @@ export async function openHeldVault(
   api: ApiClient,
   { account, kdfSalt, ring }: VaultContext<HeldVaultKey>,
   passphrase: string,
-): Promise<{ opened: OpenedVault; vaultKey: VaultKey; keyEpoch: number }> {
+): Promise<{ opened: OpenedVault; vaultKey: VaultKey; keyEpoch: number; kdf: string | null }> {
   const { wrappedVaultKey, keyEpoch, kdf } = await api.vaultKey();
   if (!wrappedVaultKey) {
     throw new Error("this account has no wrapped vault key yet -- unlock it once first");
@@ -147,7 +147,7 @@ export async function openHeldVault(
   if (!(await isSameVaultKey(currentKey(ring), vaultKey))) {
     throw new Error("the passphrase opens a different vault key than this device holds");
   }
-  return { opened, vaultKey, keyEpoch };
+  return { opened, vaultKey, keyEpoch, kdf: kdf ?? null };
 }
 
 /**
@@ -172,21 +172,15 @@ export async function vaultKeyWithPassphrase(
  * Needs the current passphrase: the server replaces the wrapped key only with
  * its proof, so a device that holds the vault key but was never told the
  * passphrase cannot change it. A wrong current passphrase fails here, before
- * anything is sent.
+ * anything is sent, and so does a key that is not the one this device holds.
  */
 export async function changePassphrase(
   api: ApiClient,
-  { account, kdfSalt }: { account: string; kdfSalt: string },
+  context: VaultContext<HeldVaultKey>,
   currentPassphrase: string,
   newPassphrase: string,
 ): Promise<void> {
-  const { wrappedVaultKey, keyEpoch, kdf } = await api.vaultKey();
-  if (!wrappedVaultKey) {
-    throw new Error("this account has no wrapped vault key yet -- unlock it once first");
-  }
-
-  const current = await openVault(currentPassphrase, kdfSalt, kdf);
-  const vaultKey = await unwrapVaultKey(current.kek, wrappedVaultKey, { account, epoch: keyEpoch });
+  const { opened: current, vaultKey, keyEpoch, kdf } = await openHeldVault(api, context, currentPassphrase);
 
   if (await registerProof(api, current)) {
     throw new Error(
@@ -196,9 +190,9 @@ export async function changePassphrase(
   }
 
   // The account's own KDF, not yet always ARGON2ID (decisions §66).
-  const next = await openVault(newPassphrase, kdfSalt, kdf);
+  const next = await openVault(newPassphrase, context.kdfSalt, kdf);
   await api.putVaultKey({
-    wrappedVaultKey: await wrapVaultKey(next.kek, vaultKey),
+    wrappedVaultKey: await wrapVaultKey(next.kek, vaultKey, { account: context.account, epoch: keyEpoch }),
     kdf,
     authHash: await authHashOf(next.authProof),
     authProof: current.authProof,
@@ -242,7 +236,7 @@ export async function resetPassphraseAsAdmin(
   const next = await openVault(opts.newPassphrase, opts.kdfSalt);
   await api.adminPassphraseReset({
     adminSecret: opts.adminSecret,
-    wrappedVaultKey: await wrapVaultKey(next.kek, currentKey(opts.ring)),
+    wrappedVaultKey: await wrapVaultKey(next.kek, currentKey(opts.ring), { account: opts.account, epoch: keyEpoch }),
     authHash: await authHashOf(next.authProof),
     keyEpoch,
   });

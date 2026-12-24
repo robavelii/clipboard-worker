@@ -66,9 +66,6 @@ describe("a locked vault key", () => {
     expect(await openVaultKeyForDevice(keypair, "dev_1", 1, chained, locked)).toBe(next);
     const other = await lockVaultKey(generateVaultKey(), salt);
     await expect(openVaultKeyForDevice(keypair, "dev_1", 1, chained, other)).rejects.toThrow();
-    // And one of the older form, which needs no earlier key.
-    const plain = await sealVaultKeyForDevice(device, 1, next);
-    expect(await openVaultKeyForDevice(keypair, "dev_1", 1, plain, locked)).toBe(next);
   });
 
   it("knows the vault key it came from", async () => {

@@ -111,8 +111,19 @@ Every device has a P-256 device key; the server has only the public half. A
 re-key generates a fresh vault key, wraps it under the passphrase, and seals a
 copy to each active device's public key and to the recovery key, binding the
 device id and key epoch into the derivation, so one device's copy does not open
-as another's. Revoked devices get
-nothing. The server refuses writes under a key the account has moved past.
+as another's. Revoked devices get nothing. The server refuses writes under a
+key the account has moved past.
+
+The server passes these keys around, so devices don't take its word for them:
+
+- Each public key comes with a **voucher**, a MAC made with a key derived from
+  the current vault key. A re-key seals only to keys whose voucher checks out,
+  and names the devices it leaves out.
+- Each device's copy is sealed with a second key derived from the vault key it
+  replaces. A device takes a copy only if it was made by one that held that key.
+- The wrapped vault key names its account and epoch, so an outdated one does not
+  open as the current one. An account from before this gets that at its next
+  passphrase change or re-key.
 
 ## The recovery key
 

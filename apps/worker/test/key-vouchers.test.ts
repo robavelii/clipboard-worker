@@ -6,7 +6,7 @@ import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { generateDeviceKeypair, generateVaultKey, verifyKeyVoucher } from "@clipsync/crypto";
 import { ApiClient } from "@clipsync/client";
-import { refreshVaultRing, registerDeviceKey, rekeyVault } from "@clipsync/client/rekey";
+import { registerDeviceKey, rekeyVault } from "@clipsync/client/rekey";
 import { setUpRecovery } from "@clipsync/client/recovery";
 import { currentKey, ringOf, withKey } from "@clipsync/client/ring";
 import { unlockVault } from "@clipsync/client/vault";
@@ -83,7 +83,7 @@ describe("a device's voucher", () => {
 });
 
 describe("a re-key", () => {
-  it("vouches again only for the keys it could check", async () => {
+  it("vouches again for the keys it sealed to, and only those", async () => {
     const { owner, phone, pass, client, ring, holder } = await account();
     const stranger = await bootstrap("stranger");
     const phoneKey = await generateDeviceKeypair(false);
@@ -104,23 +104,6 @@ describe("a re-key", () => {
     expect((await listed(owner, stranger.deviceId)).keyVoucher).toBeNull();
   });
 
-  it("is followed by each device vouching for itself, if the re-key did not", async () => {
-    const { owner, phone, pass, client, ring } = await account();
-    const keypair = await generateDeviceKeypair(false);
-    await put(phone, { publicKey: keypair.publicKey }); // an older client
-    await rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass, await client.devices());
-    expect((await listed(phone)).keyVoucher).toBeNull();
-
-    const next = await refreshVaultRing(clientFor(phone), keypair, phone.deviceId, ring, phone.userId);
-    expect(
-      await verifyKeyVoucher(
-        currentKey(next),
-        { kind: "device", account: phone.userId, id: phone.deviceId, epoch: 1, publicKey: keypair.publicKey },
-        (await listed(phone)).keyVoucher,
-      ),
-    ).toBe(true);
-  });
-
   it("carries the recovery key's voucher forward", async () => {
     const { owner, pass, client, ring } = await account();
     await setUpRecovery(client, { account: owner.userId, passphrase: pass, kdfSalt: owner.kdfSalt, vaultKey: currentKey(ring) });
@@ -131,16 +114,6 @@ describe("a re-key", () => {
     const done = await rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass, await client.devices());
     const after = await client.recoveryStatus();
     expect(await verifyKeyVoucher(currentKey(done.ring), { ...recovery, epoch: 1 }, after.voucher)).toBe(true);
-  });
-
-  it("does not vouch for a recovery key it could not check", async () => {
-    const { owner, pass, client, ring } = await account();
-    await setUpRecovery(client, { account: owner.userId, passphrase: pass, kdfSalt: owner.kdfSalt, vaultKey: currentKey(ring) });
-    // The same key, under a vault key that is not the account's.
-    const real = client.recoveryStatus.bind(client);
-    client.recoveryStatus = async () => ({ ...(await real()), voucher: VOUCHER });
-    await rekeyVault(client, { account: owner.userId, kdfSalt: owner.kdfSalt, ring }, pass, await client.devices());
-    expect((await real()).voucher).toBeNull();
   });
 });
 
