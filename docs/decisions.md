@@ -2321,6 +2321,15 @@ normally given. An IPv4 address written as IPv6 counts as the IPv4 one.
 **Deletion codes: five a day.** Each allows five guesses. The passphrase
 confirms a deletion too, so running out never leaves the owner without a way.
 
+**Other codes: ten a day to one address.** Signing up, and changing an account's
+address, mail a code to any address typed in. One a minute was still 1,440 mails
+a day to somebody who never asked, and 7,200 guesses at a code. The count is the
+recipient's, over both routes and every account, and `a+b@` counts as `a@`. It
+has to outlive the code, which the purge clears within the hour so as not to
+keep addresses, so it is stored under an HMAC of the address. Somebody can use
+up another person's ten; the last code sent still works, and an invite needs
+none. Many addresses mailed once each are held back only by the rate limits.
+
 ## 64. A secret outside the database protects passphrases in it
 
 Two columns can check a guess at a passphrase: the wrapped vault key and the

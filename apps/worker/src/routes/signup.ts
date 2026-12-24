@@ -33,6 +33,7 @@ import { newId, sha256, timingSafeEqual } from "../ids";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
 import { openUser, provesPassphrase } from "../at-rest";
 import type { UserRow } from "../db";
+import { storeCode } from "../mail-limit";
 import { forgetSignIns, maySignIn } from "../signin-attempts";
 
 const CODE_TTL_MS = 15 * 60 * 1000;
@@ -85,7 +86,7 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
   /**
    * Mail a code to `email`. Answers 202 whether or not one went out, and
    * whether or not the address already has an account; at most one mail a
-   * minute per address.
+   * minute per address, and ten a day.
    */
   .post("/email", rateLimit("UNAUTH_LIMIT", "signup-email"), async (c) => {
     if (!signupOpen(c.env)) throw new HTTPException(403, { message: "signup is not open on this server" });
@@ -95,14 +96,22 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
     const now = Date.now();
 
     const code = sixDigits();
-    const stored = await c.env.DB.prepare(
-      `INSERT INTO email_codes (email, code_hash, sent_at, expires_at, attempts) VALUES (?1, ?2, ?3, ?4, 0)
-       ON CONFLICT(email) DO UPDATE SET code_hash = ?2, sent_at = ?3, expires_at = ?4, attempts = 0
-        WHERE email_codes.sent_at < ?5`,
-    )
-      .bind(email, await sha256(code), now, now + CODE_TTL_MS, now - RESEND_AFTER_MS)
-      .run();
-    if (stored.meta.changes) {
+    const codeHash = await sha256(code);
+    const send = await storeCode(c.env, {
+      table: "email_codes",
+      email,
+      codeHash,
+      now,
+      store: (allowed) =>
+        c.env.DB.prepare(
+          `INSERT INTO email_codes (email, code_hash, sent_at, expires_at, attempts)
+           SELECT ?, ?, ?, ?, 0 WHERE ${allowed.sql}
+           ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, sent_at = excluded.sent_at,
+                  expires_at = excluded.expires_at, attempts = 0
+            WHERE email_codes.sent_at < ?`,
+        ).bind(email, codeHash, now, now + CODE_TTL_MS, ...allowed.values, now - RESEND_AFTER_MS),
+    });
+    if (send) {
       await c.env.MAILER.send({
         to: email,
         subject: `Your ClipSync code: ${code}`,
