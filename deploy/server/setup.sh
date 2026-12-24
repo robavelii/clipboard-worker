@@ -8,8 +8,8 @@
 #
 #   <domain>             the hostname Caddy gets a certificate for; its DNS
 #                        A record must already point at this machine
-#   <deploy public key>  the key CI deploys with (decisions §39); it may only
-#                        run clipsync-deploy, nothing else
+#   <deploy public key>  the key CI deploys with (decisions §39); all it can do
+#                        is send a build, which clipsync-deploy installs
 #
 # What it sets up:
 #   /opt/node                    Node 22, from nodejs.org, checksum-verified
@@ -36,6 +36,8 @@ set -eu
 NODE_VERSION=v22.22.0
 CADDY_VERSION=2.11.4
 HERE=$(cd "$(dirname "$0")" && pwd)
+# What a deploy does: the build arrives on standard input.
+DEPLOY_COMMAND='cat > release.tgz && sudo /usr/local/sbin/clipsync-deploy "$HOME/release.tgz"'
 
 main() {
   [ "$(id -u)" = 0 ] || die "run as root (sudo sh setup.sh ...)"
@@ -138,18 +140,37 @@ create_users() {
   install -d -o root -g root -m 0755 /opt/clipsync /opt/clipsync/releases
   install -d -o root -g root -m 0700 /var/backups/clipsync
 
-  # CI logs in as this user to upload a release and run clipsync-deploy,
-  # which is all sudo lets it do.
+  # CI connects as this user to deploy: its key runs DEPLOY_COMMAND whatever
+  # it asks for, and sudo lets the user run clipsync-deploy and nothing else.
   id clipsync-deploy >/dev/null 2>&1 || useradd --create-home --shell /bin/sh clipsync-deploy
-  if [ -n "$1" ]; then
-    [ -f "$1" ] || die "no such public key file: $1"
+  # Without a key given, the one already there: an older setup.sh installed it
+  # with no limits.
+  installed=/home/clipsync-deploy/.ssh/authorized_keys
+  key=${1:-$installed}
+  if [ -n "$1" ] || [ -f "$installed" ]; then
+    [ -f "$key" ] || die "no such public key file: $key"
+    limited=$(limit_keys < "$key")
+    [ -n "$limited" ] || die "no public key in $key"
     install -d -o clipsync-deploy -g clipsync-deploy -m 0700 /home/clipsync-deploy/.ssh
-    install -o clipsync-deploy -g clipsync-deploy -m 0600 "$1" /home/clipsync-deploy/.ssh/authorized_keys
-    echo "deploy key installed for clipsync-deploy"
+    printf '%s\n' "$limited" > "$installed.new"
+    chown clipsync-deploy:clipsync-deploy "$installed.new"
+    chmod 0600 "$installed.new"
+    mv "$installed.new" "$installed"
+    echo "deploy key installed for clipsync-deploy; it can only deploy"
   fi
   echo 'clipsync-deploy ALL=(root) NOPASSWD: /usr/local/sbin/clipsync-deploy' > /etc/sudoers.d/clipsync-deploy
   chmod 0440 /etc/sudoers.d/clipsync-deploy
   visudo -cf /etc/sudoers.d/clipsync-deploy >/dev/null
+}
+
+# Public keys in, authorized_keys lines out: each may only run DEPLOY_COMMAND,
+# with no shell, file transfer or port forwarding. Options already on a line
+# are replaced.
+limit_keys() {
+  escaped=$(printf '%s' "$DEPLOY_COMMAND" | sed 's/"/\\"/g')
+  sed -n 's/^\(.* \)\{0,1\}\([a-z0-9@.-]* AAAA.*\)$/\2/p' | while read -r line; do
+    printf 'restrict,command="%s" %s\n' "$escaped" "$line"
+  done
 }
 
 install_files() {

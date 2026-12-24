@@ -1335,10 +1335,14 @@ would add an image registry and a second way to run the server, unlike
 the one every self-hoster gets. Node itself comes from nodejs.org, checked
 against its `SHASUMS256.txt`, not from Ubuntu's archive, which trails it.
 
-**The CI key can do one thing.** It logs in as `clipsync-deploy`, whose
-only sudo rule is `/usr/local/sbin/clipsync-deploy`. A key with an admin
-login would hand every other app on the machine to whoever reads the
-repository's secrets. The deploy job gives the secrets only to the steps
+**The CI key can do one thing.** It connects as `clipsync-deploy`, whose
+only sudo rule is `/usr/local/sbin/clipsync-deploy`, and its line in
+`authorized_keys` runs one fixed command whatever the client asks for: take
+a build on standard input and hand it to that script. The line also turns
+off forwarding, which would otherwise reach every port the machine keeps on
+loopback. A key with an admin login, or just a shell, would hand part of
+every other app on the machine to whoever reads the repository's secrets.
+Running setup.sh again puts the same limits on a key installed before them. The deploy job gives the secrets only to the steps
 that use them, not to the job, so `npm ci`'s install scripts never see the
 key. Staging deploys beside the Worker's production deploy, not before it:
 they are different targets, and neither should hold the other up.
