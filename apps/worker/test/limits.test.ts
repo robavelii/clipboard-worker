@@ -1,7 +1,9 @@
 import type { ListClipsResponse } from "@clipsync/protocol";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { clientAddress } from "../src/limits";
-import { ADMIN_SECRET, api, bootstrap, freshAddress, v2Envelope } from "./helpers";
+import { ADMIN_SECRET, api, bootstrap, freshAddress, roomInTheMinute, v2Envelope } from "./helpers";
+
+beforeEach(() => roomInTheMinute());
 
 /** Raw P-256 point, base64url: the shape /link/request validates. */
 function publicKey(n: number): string {

@@ -40,6 +40,16 @@ export function freshAddress(): string {
 }
 
 /**
+ * Wait for a new minute if this one is nearly over. The rate limits' windows
+ * follow the clock, so a test that runs across the turn gets a fresh budget
+ * half way and never meets the limit.
+ */
+export async function roomInTheMinute(seconds = 6): Promise<void> {
+  const left = 60_000 - (Date.now() % 60_000);
+  if (left < seconds * 1000) await new Promise((done) => setTimeout(done, left + 50));
+}
+
+/**
  * A v2 envelope as the server sees it: a readable header naming `device`,
  * then an IV and ciphertext the server cannot check.
  */
