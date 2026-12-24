@@ -826,6 +826,12 @@ signature, and nothing re-signs it. A checksum from the same release guards
 against a corrupt download, not a compromised release. Signing is a
 separate decision.
 
+**Attested, since v0.9.0.** The release workflow records in GitHub's public
+attestation log which commit and workflow made each file and the image, so
+`gh attestation verify` catches one swapped after it was built. There is no
+key to keep. It is for people to check: neither installer has the GitHub CLI
+to rely on, and an agent doesn't check it when it updates.
+
 Traps:
 - `postject` prints "Can't find string offset for section name '.note'"
   for Linux ELF binaries, and "The signature seems corrupted!" for Windows
