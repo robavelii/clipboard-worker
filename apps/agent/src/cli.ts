@@ -43,7 +43,6 @@ import {
   requireConfig,
   resolveVaultRing,
   ringFields,
-  saveConfig,
   updateConfig,
   storedRing,
   withRing,
@@ -51,6 +50,7 @@ import {
 } from "./config";
 import { changePassphrase, resetPassphraseAsAdmin, unlockVault } from "@clipsync/client/vault";
 import { Daemon, log } from "./daemon";
+import { retireDevice, saveEnrolment } from "./enrol";
 import { mimeFor } from "./mime";
 import { printable, printableLines } from "./printable";
 import { receiveSettings, safeName, saveReceived } from "./receive";
@@ -177,7 +177,7 @@ async function enrol(
     { baseUrl, deviceName, ...rest },
     ringOf(vaultKey, creds.keyEpoch ?? 0),
   );
-  await saveConfig(config);
+  const before = await saveEnrolment(config);
   try {
     await ensureDeviceKey(config, new ApiClient(baseUrl, creds.token));
   } catch (err) {
@@ -188,6 +188,16 @@ async function enrol(
   }
   // A service installed before enrolling stopped for want of credentials.
   if (restartServiceIfInstalled()) console.log("Restarted the background service with these credentials.");
+  const retired = await retireDevice(before, config);
+  if (retired === "signed-out") {
+    console.log(`Signed out this machine's earlier device, "${before!.deviceName}" (${before!.deviceId}).`);
+  } else if (retired) {
+    console.warn(
+      `note: this machine's earlier device, "${before!.deviceName}" (${before!.deviceId}), is still signed in ` +
+        `${retired === "other-account" ? `to its account on ${before!.baseUrl}` : "to this account"}. ` +
+        "To sign it out: clipsync devices --revoke, or the web app's settings.",
+    );
+  }
 }
 
 function plural(count: number, noun: string): string {
@@ -1273,13 +1283,6 @@ async function cmdStatus(): Promise<void> {
 }
 
 /**
- * Forget this machine: revoke its device (and the tray panel's, which is this
- * machine too) on the server, then delete the local credentials. Revoking
- * first means the device stops being listed and stops being sealed to by
- * re-keys; a machine that is offline still logs out, with a note on how to
- * finish the job from elsewhere.
- */
-/**
  * Everything in the account, saved to `dir` (decisions §46): text clips in
  * clips.json, files under files/, all decrypted on this device. With
  * --ciphertext, the server's export as it comes, readable by nobody without
@@ -1311,20 +1314,23 @@ async function cmdExport(dir: string | undefined, ciphertext: boolean): Promise<
       device: deviceNames.get(clip.deviceId) ?? null,
       pinned: clip.pinned,
     };
+    let file: Awaited<ReturnType<typeof downloadFile>>;
     try {
       if (clip.type === "text") {
         clips.push({ ...entry, text: await decryptClip(keys, clip, config.userId) });
-      } else {
-        const { meta, bytes } = await downloadFile(api, keys, clip, config.userId);
-        const path = await saveReceived(join(dir, "files"), meta.name, bytes);
-        clips.push({ ...entry, name: meta.name, file: relative(dir, path) });
-        files += 1;
+        continue;
       }
+      file = await downloadFile(api, keys, clip, config.userId);
     } catch {
       // A clip under a key this device never held, or a file already expired.
       unreadable += 1;
       clips.push({ ...entry, unreadable: true });
+      continue;
     }
+    // Not caught: a full disk must stop the export, not pass for a clip that can't be read.
+    const path = await saveReceived(join(dir, "files"), file.meta.name, file.bytes);
+    clips.push({ ...entry, name: file.meta.name, file: relative(dir, path) });
+    files += 1;
   }
   await writeFile(join(dir, "clips.json"), JSON.stringify(clips, null, 2), { mode: 0o600 });
   console.log(`Saved ${plural(clips.length, "clip")} (${plural(files, "file")}) to ${dir}, decrypted.`);
@@ -1371,6 +1377,13 @@ async function cmdDeleteAccount(byEmail: boolean): Promise<void> {
   console.log("The account is deleted, and this device's credentials removed.");
 }
 
+/**
+ * Forget this machine: revoke its device (and the tray panel's, which is this
+ * machine too) on the server, then delete the local credentials. Revoking
+ * first means the device stops being listed and stops being sealed to by
+ * re-keys; a machine that is offline still logs out, with a note on how to
+ * finish the job from elsewhere.
+ */
 async function cmdLogout(): Promise<void> {
   const config = await loadConfig();
   const tray = await loadTrayCredentials();
