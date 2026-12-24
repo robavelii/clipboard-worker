@@ -1,7 +1,7 @@
 /** Re-keys sealed from the key they replace, and a device that missed some (decisions §60). */
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { authHashOf, generateDeviceKeypair, generateVaultKey, openVault, sealVaultKeyForDevice, wrapVaultKey } from "@clipsync/crypto";
+import { ARGON2ID, authHashOf, generateDeviceKeypair, generateVaultKey, openVault, sealVaultKeyForDevice, wrapVaultKey } from "@clipsync/crypto";
 import { ApiClient } from "@clipsync/client";
 import { NoSealedKeyError, refreshVaultRing, registerDeviceKey } from "@clipsync/client/rekey";
 import { ringOf } from "@clipsync/client/ring";
@@ -19,7 +19,7 @@ async function account() {
   const client = clientFor(owner);
   const pass = `chain test ${crypto.randomUUID()}`;
   const first = (await unlockVault(client, pass, owner, true)).vaultKey;
-  const opened = await openVault(pass, owner.kdfSalt);
+  const opened = await openVault(pass, owner.kdfSalt, ARGON2ID);
   const authHash = await authHashOf(opened.authProof);
   const keypair = await generateDeviceKeypair(false);
   const ring = ringOf(first, 0);

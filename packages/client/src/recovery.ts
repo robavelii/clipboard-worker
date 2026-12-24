@@ -14,6 +14,7 @@
  */
 
 import {
+  ARGON2ID,
   authHashOf,
   createRecovery,
   generateRecoveryKey,
@@ -106,12 +107,12 @@ export async function recoverAccount(opts: {
   const found = await api.recoveryOpen({ email: opts.email, recoveryProof });
   const vaultKey = await openRecovery(opts.recoveryKey, found.userId, found);
 
-  const next = await openVault(opts.newPassphrase, found.kdfSalt, found.kdf);
+  const next = await openVault(opts.newPassphrase, found.kdfSalt, ARGON2ID);
   const credentials = await api.recoveryReset({
     email: opts.email,
     recoveryProof,
     wrappedVaultKey: await wrapVaultKey(next.kek, vaultKey, { account: found.userId, epoch: found.keyEpoch }),
-    kdf: found.kdf,
+    kdf: ARGON2ID,
     authHash: await authHashOf(next.authProof),
     keyEpoch: found.keyEpoch,
     deviceName: opts.deviceName,

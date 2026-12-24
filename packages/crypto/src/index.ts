@@ -15,8 +15,8 @@
  *        |--HKDF("enc")-----> AES-GCM-256 key
  *        `--HKDF("dedupe")--> HMAC-SHA256 key
  *
- * The KDF is per account: PBKDF2 at 600k iterations, or Argon2id (see
- * {@link ARGON2ID}).
+ * The KDF is per account: Argon2id, or PBKDF2 at 600k iterations for a
+ * passphrase chosen before that (see {@link ARGON2ID}).
  *
  * The vault key, not the passphrase, is what actually protects clips. The
  * passphrase only unlocks it. That indirection buys two things:

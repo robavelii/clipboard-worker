@@ -2466,10 +2466,12 @@ guess against. New settings are a new name. A client that doesn't know a name
 asks to be updated instead of calling the passphrase wrong, and the server
 refuses to store one it doesn't know.
 
-**Nothing chooses Argon2id yet.** Agents already released can't read it, and
-would tell their owners the passphrase was wrong. So this reads it everywhere
-first, as §59 and §60 did for keys. After a release, new and changed
-passphrases move to it. Until then a passphrase change keeps the account's own.
+**A passphrase chosen now goes through Argon2id**: a new account's, a changed
+one, and one reset with the recovery key or by the operator. v0.9.0 read it and
+chose nothing, as in §59 and §60, because an agent that can't read it tells its
+owner the passphrase is wrong. An older passphrase stays on PBKDF2 until it is
+changed. Moving it over at sign-in would let a server ask for one derivation and
+get the other as well.
 
 **An enrolled device asks for the KDF each time** and doesn't keep it, because
 another device may have changed the passphrase since. A client from before this
@@ -2481,12 +2483,17 @@ and still not JavaScript from a string. It is loaded only for an account that
 uses it. A test holds it to what Node's own implementation gives.
 
 Trap: the Worker can't run it, because its runtime compiles no WebAssembly from
-bytes. The server never derives anything, but Worker tests that go through the
-real client must stay on PBKDF2. The end-to-end suite covers Argon2id.
+bytes. The server never derives anything, but the Worker tests go through the
+real client, so they swap hash-wasm for a stand-in. The end-to-end suite uses
+the real one.
 
-Trap: `POST /api/signin/salt` answers for addresses with no account (§62). It
-says PBKDF2, as every account does today. Once some use Argon2id, that answer
-has to be shared out between the two, or it gives the others away.
+**Sign-in's answer for an address with no account** (§62) names a KDF too. It is
+drawn from the address, and says Argon2id as often as the accounts do. A fixed
+answer, or a fixed half, would tell some accounts from strangers. With the
+accounts' own share it can't: when one account is all there is, everybody gets
+that account's answer. As accounts move over, so do the stand-ins, and never
+back, except when accounts are deleted. It is drawn apart from the stand-in
+salt, because that is public and would show which addresses are made up.
 
 A server can still tell a client "PBKDF2" for an account that uses Argon2id and
 be sent a proof that is easier to guess from. That is no worse than before, and
