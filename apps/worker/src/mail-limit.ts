@@ -52,7 +52,7 @@ export async function storeCode(env: Env, { table, email, codeHash, now, store }
   ]);
   if (stored?.meta.changes) return true;
   if (await env.DB.prepare(spent).bind(...values).first()) {
-    throw new HTTPException(429, { message: "no more codes for this address today -- use the last one sent, or try again tomorrow" });
+    throw new HTTPException(429, { message: "no more codes for this address today -- try again tomorrow" });
   }
   return false;
 }

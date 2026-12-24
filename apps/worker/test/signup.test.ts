@@ -5,12 +5,14 @@
  */
 
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { authHashOf, openVault } from "@clipsync/crypto";
 import type { BlobUsageResponse, Credentials, MintSignupInviteResponse, SigninSaltResponse } from "@clipsync/protocol";
 import { outbox } from "../src/mail";
 import { purgeExpired } from "../src/purge";
-import { ADMIN_SECRET, api, bootstrap } from "./helpers";
+import { ADMIN_SECRET, api, bootstrap, roomInTheMinute } from "./helpers";
+
+beforeEach(() => roomInTheMinute());
 
 const device = { deviceName: "phone", platform: "android" };
 
