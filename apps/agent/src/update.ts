@@ -4,15 +4,17 @@
  * Trust: the releases it looks at are the ones baked in when it was built
  * (__CLIPSYNC_RELEASES__), never an address the server hands out. The server
  * is not trusted with anything readable, and one that could name the next
- * binary would be trusted with every device. A download must match the
- * release's SHA256SUMS, run, and report the version it was fetched as before
- * it replaces anything, and a release only ever moves forward.
+ * binary would be trusted with every device. The release's SHA256SUMS must be
+ * signed by a key also baked in, and a download must match it, run, and
+ * report the version it was fetched as before it replaces anything. A release
+ * only ever moves forward.
  *
  * Only release builds update: a build from a checkout names a commit, not a
  * release, and is updated with git.
  */
 
 import { spawnSync } from "node:child_process";
+import { createPublicKey, verify } from "node:crypto";
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { isOlderRelease, parseRelease } from "@clipsync/protocol";
@@ -53,8 +55,9 @@ export async function latestRelease(
   return decoded && parseRelease(decoded) ? decoded : null;
 }
 
-async function download(url: string, fetchImpl: typeof fetch): Promise<Uint8Array> {
+async function download(url: string, fetchImpl: typeof fetch, missing?: string): Promise<Uint8Array> {
   const res = await fetchImpl(url);
+  if (res.status === 404 && missing) throw new Error(missing);
   if (!res.ok) throw new Error(`could not download ${url} (${res.status})`);
   return new Uint8Array(await res.arrayBuffer());
 }
@@ -68,8 +71,15 @@ export function listedDigest(sums: string, name: string): string | null {
   return null;
 }
 
+/** Whether one of `keys` (PEM blocks, one after another) signed `data`. */
+function signedByOneOf(keys: string[], data: Uint8Array, signature: Uint8Array): boolean {
+  return keys.some((key) => verify(null, data, createPublicKey(key), signature));
+}
+
 export interface InstallReleaseOptions {
   releases?: string;
+  /** The public keys a release may be signed by, in PEM form. */
+  keys?: string;
   target?: string;
   fetchImpl?: typeof fetch;
 }
@@ -105,12 +115,19 @@ export async function installRelease(
 
   const asset = updateAsset(target);
   const base = `${releases}/download/${tag}`;
-  const [archive, sums] = await Promise.all([
-    download(`${base}/${asset}`, fetchImpl),
+  const keys = (opts.keys ?? __CLIPSYNC_RELEASE_KEYS__).match(/-----BEGIN PUBLIC KEY-----[^-]+-----END PUBLIC KEY-----/g);
+  if (!keys) throw new Error("this build carries no release key, so it cannot check a release -- install the new one by hand");
+  // The signature first: nothing else in a release is worth fetching without it.
+  const [sums, signature] = await Promise.all([
     download(`${base}/SHA256SUMS`, fetchImpl),
+    download(`${base}/SHA256SUMS.sig`, fetchImpl, `${tag} is not signed, so it was not installed`),
   ]);
+  if (!signedByOneOf(keys, sums, signature)) {
+    throw new Error(`${tag}'s signature is not valid, so it was not installed`);
+  }
   const expected = listedDigest(new TextDecoder().decode(sums), asset);
   if (!expected) throw new Error(`${tag}'s SHA256SUMS lists no ${asset}`);
+  const archive = await download(`${base}/${asset}`, fetchImpl);
   const actual = await sha256Hex(archive);
   if (actual !== expected) throw new Error(`${asset} from ${tag} does not match its checksum`);
 

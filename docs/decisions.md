@@ -823,8 +823,9 @@ the release alone.
 Apple Silicon requires to run at all. They are not notarized: that needs a
 paid developer account. Injection invalidates the Windows `node.exe`
 signature, and nothing re-signs it. A checksum from the same release guards
-against a corrupt download, not a compromised release. Signing is a
-separate decision.
+against a corrupt download, not a compromised release. Agents check a
+signature of ours before they update (§34); the systems themselves still see
+unsigned programs.
 
 **Attested, since v0.9.0.** The release workflow records in GitHub's public
 attestation log which commit and workflow made each file and the image, so
@@ -1053,10 +1054,31 @@ the release's `SHA256SUMS`. It must run, and report itself as the release it
 was fetched as (`--version`), so a truncated, corrupt or mislabelled binary
 never replaces one that works. And the release must be newer: an agent never
 moves backwards, so an old release cannot be served as "latest" to undo a
-fix. The checksum comes from the same release as the binary, so it guards
-against corruption, not a compromised GitHub account; signing (§29) is what
-would. Releases publish each binary gzipped (`clipsync-<target>.gz`) beside
+fix. Releases publish each binary gzipped (`clipsync-<target>.gz`) beside
 the archives, so the agent needs `zlib` and no archive reader.
+
+**And signed.** The checksums come from the same release as the binary, so
+whoever swaps one can swap the other. So the release workflow signs
+`SHA256SUMS` with an Ed25519 key, and every agent carries the public half
+(`apps/agent/release-key.pub`) and refuses a release that isn't signed by it,
+before fetching anything else. Nothing at run time names another key, and a
+release build without one fails.
+
+The private key is a secret of the repository's `release` environment, which
+only the workflow of a `v*` tag may use, in a job that does nothing but sign.
+On the owner's own computer it would survive a stolen GitHub account; there,
+it doesn't, and that was chosen to keep a release down to pushing a tag. It
+stops files swapped or added after publishing, and a release made by anything
+that can write releases but not push a tag. It does not stop someone who can
+push a tag, since the tag brings its own workflow: that is for tag protection
+to stop.
+
+`scripts/new-release-key.mjs` makes the key. The file may hold several, and
+replacing one takes two releases: one signed by the old key that carries both,
+then the first signed by the new. An agent that skipped the first can't take
+the second, and is reinstalled by hand, as is every agent if the key is lost.
+A fork that publishes releases needs a key of its own. The installers don't
+check the signature: nothing they can rely on being there can.
 
 **Swapped by rename, restarted by the supervisor.** The new binary is written
 beside the old and renamed over it, then the agent exits 75, and systemd,

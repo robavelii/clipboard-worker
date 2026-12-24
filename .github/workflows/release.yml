@@ -3,7 +3,7 @@
 #
 # A pull request that touches the agent builds and smoke-tests all five. A
 # tag such as v0.2.0 does the same, then publishes them to a GitHub Release
-# with a SHA256SUMS file, and the server's image to ghcr.io.
+# with a signed SHA256SUMS file, and the server's image to ghcr.io.
 
 name: Release
 
@@ -61,8 +61,9 @@ jobs:
       - run: npm ci
       # Self-update, for real (decisions §34): a v0.0.1 build replaces itself,
       # while it runs, with a v0.0.2 build served by a local stand-in for
-      # GitHub releases. On Windows that is the rename-aside path. The build
-      # the job publishes comes after, in the next step.
+      # GitHub releases. On Windows that is the rename-aside path. Both carry
+      # a key made here, and the update is refused until v0.0.2 is signed with
+      # it. The build the job publishes comes after, in the next step.
       - name: Update itself from a release
         env:
           MSYS_NO_PATHCONV: "1"
@@ -71,6 +72,13 @@ jobs:
           exe=clipsync; [ "$RUNNER_OS" = Windows ] && exe=clipsync.exe
           rel="$RUNNER_TEMP/rel"; old="$RUNNER_TEMP/old"
           mkdir -p "$rel" "$old"
+          node -e '
+            const { generateKeyPairSync } = require("node:crypto"), { writeFileSync } = require("node:fs");
+            const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+            writeFileSync(process.argv[1] + ".pem", privateKey.export({ type: "pkcs8", format: "pem" }));
+            writeFileSync(process.argv[1] + ".pub", publicKey.export({ type: "spki", format: "pem" }));
+          ' "$RUNNER_TEMP/test-key"
+          export CLIPSYNC_RELEASE_KEYS="$RUNNER_TEMP/test-key.pub"
           CLIPSYNC_BUILD_ID=v0.0.2 npm run build:binary
           gzip -9 -c "apps/agent/dist/bin/$t/$exe" > "$rel/clipsync-$t.gz"
           (cd "$rel" && if command -v sha256sum >/dev/null; then sha256sum clipsync-*; else shasum -a 256 clipsync-*; fi > SHA256SUMS)
@@ -78,6 +86,12 @@ jobs:
           cp "apps/agent/dist/bin/$t/$exe" "$old/$exe"
           node apps/agent/test/fake-releases.mjs "$rel" v0.0.2 8766 &
           for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:8766/releases/latest && break; sleep 1; done
+          if CLIPSYNC_RELEASES=http://127.0.0.1:8766/releases "$old/$exe" update > unsigned.txt 2>&1; then
+            echo "an unsigned release was installed"; exit 1
+          fi
+          grep "v0.0.2 is not signed" unsigned.txt || { cat unsigned.txt; exit 1; }
+          RELEASE_SIGNING_KEY="$(cat "$RUNNER_TEMP/test-key.pem")" \
+            node scripts/sign-release.mjs "$rel/SHA256SUMS" "$CLIPSYNC_RELEASE_KEYS"
           # Running while it is replaced, as under a service: it waits at a prompt.
           (sleep 90 | "$old/$exe" login --url http://127.0.0.1:9 >/dev/null 2>&1) &
           sleep 3
@@ -205,9 +219,44 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Signs the checksums, which cover every file, with the key agents check
+  # before they update (decisions §34). The key is a secret of the `release`
+  # environment, which only a v* tag may use, and this job runs nothing but
+  # what signing takes.
+  sign:
+    name: Sign the release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: clipsync-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum clipsync-* > SHA256SUMS
+          cat SHA256SUMS
+      - name: Sign
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: node scripts/sign-release.mjs dist/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signed-checksums
+          path: dist/SHA256SUMS*
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish the release
-    needs: build
+    needs: sign
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -219,11 +268,11 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Checksums
+      - name: Check these are the files that were signed
         working-directory: dist
         run: |
-          sha256sum clipsync-* > SHA256SUMS
-          cat SHA256SUMS
+          test -s SHA256SUMS.sig
+          sha256sum --strict -c SHA256SUMS
       # A signed public record that this workflow, at this commit, made these
       # exact files (decisions §29). Before the release exists, so none is
       # published without one.
