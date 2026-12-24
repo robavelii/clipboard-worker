@@ -1008,7 +1008,7 @@ async function cmdRekey(opts: { finish?: boolean; yes?: boolean; passphrase?: st
       "history under it. Revoked devices get nothing.\n",
   );
   const { devices } = await api.devices();
-  const { receive, left } = rekeyRecipients(devices);
+  const { receive, left } = await rekeyRecipients(devices, { account: config.userId, ring });
   const show = (d: Device) =>
     console.log(
       `  ${printable(d.name).padEnd(16)} ${printable(d.platform).padEnd(8)} added ${new Date(d.createdAt).toLocaleDateString()}, ` +
@@ -1017,7 +1017,10 @@ async function cmdRekey(opts: { finish?: boolean; yes?: boolean; passphrase?: st
   console.log("These devices get the new key:");
   receive.forEach(show);
   if (left.length) {
-    console.log("\nThese have no device key, so they don't, and must be enrolled again:");
+    console.log(
+      "\nThese don't, because this device can't check their keys. To include one,\n" +
+        "start ClipSync on it, then re-key. Otherwise it must be enrolled again:",
+    );
     left.forEach(show);
   }
   console.log("\nIf there is one you don't recognise, revoke it first: clipsync devices");
@@ -1113,7 +1116,8 @@ async function cmdPassphrase(): Promise<void> {
   const { email } = await api.me();
   const next = await askNewPassphrase({ known: email ? [email] : [] });
   try {
-    await changePassphrase(api, { account: config.userId, kdfSalt: config.kdfSalt }, current, next);
+    const { ring } = await freshRing(config, api);
+    await changePassphrase(api, { account: config.userId, kdfSalt: config.kdfSalt, ring }, current, next);
   } catch (err) {
     if (err instanceof DecryptError) {
       throw new Error("that is not the current passphrase -- nothing was changed");

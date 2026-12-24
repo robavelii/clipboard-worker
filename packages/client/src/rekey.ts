@@ -85,10 +85,9 @@ export class NoSealedKeyError extends Error {
 
 /**
  * Pick up a re-key: fetch this device's sealed copy of the current vault key
- * and add it to the ring, with those of any re-keys missed on the way, which
- * a "d2." copy can't be opened without. Returns the ring as it was when there is nothing
- * newer. Then vouches for this device's key under the new one, which the
- * device that ran the re-key may not have been able to do.
+ * and add it to the ring, with those of any re-keys missed on the way: each
+ * copy opens only with the key before it. Returns the ring as it was when
+ * there is nothing newer.
  *
  * `store`, for a device that must not leave its copies on the server, saves
  * the ring; if it resolves true, they are deleted (decisions §20). It is
@@ -140,7 +139,7 @@ export async function refreshVaultRing<K extends HeldVaultKey>(
     } catch (err) {
       // Not one this device can open: sealed to a keypair it no longer has (a
       // browser that lost its IndexedDB, a config rewritten since), or not
-      // from the key it holds. Only the last one has to open.
+      // from the key it holds. The last one then doesn't open either.
       if (!(err instanceof DeviceSealError)) throw err;
     }
   }
@@ -223,13 +222,36 @@ type KeyedDevice = Device & { publicKey: string };
 
 /**
  * Who a re-key would give the new vault key to, for a person to look over
- * first, and who would have to be added again.
+ * first, and who it would leave out. A device's key counts only with a
+ * voucher from the current vault key (decisions §56). One that is left out
+ * for want of it publishes a voucher the next time it runs.
  */
-export function rekeyRecipients(devices: Device[]): { receive: KeyedDevice[]; left: Device[] } {
+export async function rekeyRecipients(
+  devices: Device[],
+  { account, ring }: Pick<VaultContext<HeldVaultKey>, "account" | "ring">,
+): Promise<{ receive: KeyedDevice[]; left: Device[] }> {
+  const held = currentKey(ring);
+  const vouched = await Promise.all(
+    devices.map(
+      async (d) =>
+        Boolean(d.publicKey) &&
+        verifyKeyVoucher(held, deviceKeyOf(account, d.id, ring.current, d.publicKey!), d.keyVoucher),
+    ),
+  );
   return {
-    receive: devices.filter((d): d is KeyedDevice => Boolean(d.publicKey)),
-    left: devices.filter((d) => !d.publicKey),
+    receive: devices.filter((d, i): d is KeyedDevice => vouched[i]!),
+    left: devices.filter((_, i) => !vouched[i]),
   };
+}
+
+/** The account's recovery key has no voucher, so it may not be the owner's. */
+export class UnknownRecoveryKeyError extends Error {
+  constructor() {
+    super(
+      "this device can't check that the account's recovery key is yours (it may have been made by an older version) -- " +
+        "make a new recovery key, then re-key: Settings > Security in the web app, or `clipsync recovery new`",
+    );
+  }
 }
 
 export interface RekeyOptions<K extends HeldVaultKey = VaultKey> {
@@ -259,8 +281,11 @@ export interface RekeyResult<K extends HeldVaultKey = VaultKey> extends Reencryp
  *
  * Needs the passphrase: the new key is wrapped under it, and the server
  * accepts the rotation only with its proof. Every device the person agreed to
- * gets the new key sealed to it, if it is still active and still has the
- * public key it had then. The other active ones are reported back.
+ * gets the new key sealed to it, if it is still active, still has the public
+ * key it had then, and that key is vouched for. The other active ones are
+ * reported back. A recovery key without a voucher stops the re-key, before
+ * anything is sent: the new key must not go to it, and leaving it behind
+ * unsaid would cost the owner their way back in.
  */
 export function rekeyVault(
   api: ApiClient,
@@ -282,6 +307,14 @@ export async function rekeyVault<K extends HeldVaultKey>(
 ): Promise<RekeyResult<K>> {
   // A wrong passphrase fails here, locally, before anything is sent.
   const { opened, vaultKey, keyEpoch } = await openHeldVault(api, { account, kdfSalt, ring }, passphrase);
+  const recovery = await recoveryPublicKey(api);
+  if (
+    recovery &&
+    !(await verifyKeyVoucher(vaultKey, recoveryKeyOf(account, keyEpoch, recovery.publicKey), recovery.voucher))
+  ) {
+    throw new UnknownRecoveryKeyError();
+  }
+
   const authHash = await authHashOf(opened.authProof);
   // Accounts from before passphrase proofs register one first. Best effort:
   // a conflict surfaces as the rotation's own refusal.
@@ -290,42 +323,33 @@ export async function rekeyVault<K extends HeldVaultKey>(
   const { devices } = await api.devices();
   const newKey = generateVaultKey();
   const toEpoch = keyEpoch + 1;
-  // A key vouched for under the old vault key is vouched for under the new
-  // one, so a device that is offline now still checks out at the next re-key.
-  const revouch = async (key: VouchedKey, voucher: string | null | undefined): Promise<{ voucher?: string }> =>
-    (await verifyKeyVoucher(vaultKey, key, voucher))
-      ? { voucher: await vouchForKey(newKey, { ...key, epoch: toEpoch }) }
-      : {};
   const agreedKeys = new Map(agreed.map((d) => [d.id, d.publicKey]));
+  const { receive } = await rekeyRecipients(devices, { account, ring });
+  // Each key is vouched for again under the new vault key, so a device that
+  // is offline now still checks out at the next re-key.
   const sealedKeys = await Promise.all(
-    rekeyRecipients(devices)
-      .receive.filter((d) => agreedKeys.get(d.id) === d.publicKey)
+    receive
+      .filter((d) => agreedKeys.get(d.id) === d.publicKey)
       .map(async (d) => ({
         deviceId: d.id,
-        sealed: await sealVaultKeyForDevice(
-          { deviceId: d.id, publicKey: d.publicKey },
-          toEpoch,
-          newKey,
-        ),
-        ...(await revouch(deviceKeyOf(account, d.id, keyEpoch, d.publicKey), d.keyVoucher)),
+        sealed: await sealVaultKeyForDevice({ deviceId: d.id, publicKey: d.publicKey }, toEpoch, newKey, vaultKey),
+        voucher: await vouchForKey(newKey, deviceKeyOf(account, d.id, toEpoch, d.publicKey)),
       })),
   );
 
   // The recovery key, if there is one, is sealed the new key too (decisions §48).
-  const recovery = await recoveryPublicKey(api);
-  const recoverySealed = recovery ? await sealForRecovery(recovery.publicKey, account, toEpoch, newKey) : undefined;
-  const recoveryVoucher = recovery
-    ? (await revouch(recoveryKeyOf(account, keyEpoch, recovery.publicKey), recovery.voucher)).voucher
-    : undefined;
+  const forRecovery = recovery && {
+    recoverySealed: await sealForRecovery(recovery.publicKey, account, toEpoch, newKey),
+    recoveryVoucher: await vouchForKey(newKey, recoveryKeyOf(account, toEpoch, recovery.publicKey)),
+  };
 
   const rotated = await api.rotateVault({
     fromEpoch: keyEpoch,
     authProof: opened.authProof,
     authHash,
-    wrappedVaultKey: await wrapVaultKey(opened.kek, newKey),
+    wrappedVaultKey: await wrapVaultKey(opened.kek, newKey, { account, epoch: toEpoch }),
     sealedKeys,
-    ...(recoverySealed ? { recoverySealed } : {}),
-    ...(recoveryVoucher ? { recoveryVoucher } : {}),
+    ...(forRecovery ?? {}),
   });
 
   const next = withKey(ring, rotated.epoch, await keep(newKey));

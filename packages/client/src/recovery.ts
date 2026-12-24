@@ -110,7 +110,7 @@ export async function recoverAccount(opts: {
   const credentials = await api.recoveryReset({
     email: opts.email,
     recoveryProof,
-    wrappedVaultKey: await wrapVaultKey(next.kek, vaultKey),
+    wrappedVaultKey: await wrapVaultKey(next.kek, vaultKey, { account: found.userId, epoch: found.keyEpoch }),
     kdf: found.kdf,
     authHash: await authHashOf(next.authProof),
     keyEpoch: found.keyEpoch,

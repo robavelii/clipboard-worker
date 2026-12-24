@@ -36,7 +36,7 @@ import { assertKdf, getUserById, KEY_VOUCHER_PATTERN, WRAPPED_KEY_PATTERN } from
 import { sha256 } from "../ids";
 
 /**
- * `k1.<iv>.<ciphertext>` (or `k2.`) and `d1.<pub>.<iv>.<ciphertext>` -- a generous
+ * `k2.<iv>.<ciphertext>` (or `k1.`) and `d2.<pub>.<iv>.<ciphertext>` -- a generous
  * ceiling; the real ones are about 90 and 180 characters.
  */
 const MAX_WRAPPED_LENGTH = 512;
@@ -185,6 +185,14 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       throw new HTTPException(400, { message: "recoveryVoucher must be an m1 voucher" });
     }
 
+    // Devices refuse a "d1." copy (decisions §60), so a client that still
+    // makes them would cut every other device off.
+    if (sealedKeys.some((entry) => typeof entry?.sealed === "string" && entry.sealed.startsWith("d1."))) {
+      throw new HTTPException(400, {
+        message: "this client is too old to re-key, and nothing was changed -- update this client, or re-key from the web app",
+      });
+    }
+
     const vouchers: Record<string, string> = {};
     const sealedFor = new Set<string>();
     for (const entry of sealedKeys) {
@@ -194,11 +202,11 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         !activeIds.has(entry.deviceId) ||
         sealedFor.has(entry.deviceId) ||
         typeof entry.sealed !== "string" ||
-        !/^d[12]\./.test(entry.sealed) ||
+        !entry.sealed.startsWith("d2.") ||
         entry.sealed.length > MAX_WRAPPED_LENGTH
       ) {
         throw new HTTPException(400, {
-          message: "each sealed key must be a d1 or d2 envelope for a distinct active device",
+          message: "each sealed key must be a d2 envelope for a distinct active device",
         });
       }
       sealedFor.add(entry.deviceId);

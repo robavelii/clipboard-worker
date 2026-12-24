@@ -236,8 +236,9 @@ describe("keys left by a closed tab", () => {
 
 describe("a re-key, in a browser with several tabs", () => {
   /** A server that holds one sealed copy per re-key until it is told to delete them. */
-  function server(deviceId = creds.deviceId) {
+  function server(first: string, deviceId = creds.deviceId) {
     let publicKey = "";
+    let previous = first;
     let epoch = 0;
     let copies: { epoch: number; sealed: string }[] = [];
     const api = {
@@ -258,7 +259,8 @@ describe("a re-key, in a browser with several tabs", () => {
     const rekey = async () => {
       const vaultKey = generateVaultKey();
       epoch += 1;
-      copies.push({ epoch, sealed: await sealVaultKeyForDevice({ deviceId, publicKey }, epoch, vaultKey) });
+      copies.push({ epoch, sealed: await sealVaultKeyForDevice({ deviceId, publicKey }, epoch, vaultKey, previous) });
+      previous = vaultKey;
       return vaultKey;
     };
     return { api, rekey, copies: () => copies.length };
@@ -271,7 +273,7 @@ describe("a re-key, in a browser with several tabs", () => {
   };
   async function twoTabs() {
     const first = generateVaultKey();
-    const { api, ...rest } = server();
+    const { api, ...rest } = server(first);
     const a = await tab();
     const ringA = await a.cacheEnrolmentKey(first, creds, false);
     const b = await tab();

@@ -298,7 +298,7 @@ function DevicesSection({ api, creds, onSignOut, onRekey }: Props & { onRekey: (
 function SecuritySection({ api, creds, ring, onRing, rekeyFor, onRekeyed }: Props & { rekeyFor: string | null; onRekeyed: () => void }) {
   return (
     <>
-      <ChangePassphrase api={api} creds={creds} />
+      <ChangePassphrase api={api} creds={creds} ring={ring} />
       <Group title="Recovery key">
         <RecoveryPanel api={api} account={creds.userId} kdfSalt={creds.kdfSalt} vaultKey={currentKey(ring)} embedded />
       </Group>
@@ -308,7 +308,7 @@ function SecuritySection({ api, creds, ring, onRing, rekeyFor, onRekeyed }: Prop
   );
 }
 
-function ChangePassphrase({ api, creds }: { api: ApiClient; creds: Credentials }) {
+function ChangePassphrase({ api, creds, ring }: Pick<Props, "api" | "creds" | "ring">) {
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState(NONE_CHOSEN);
@@ -324,7 +324,7 @@ function ChangePassphrase({ api, creds }: { api: ApiClient; creds: Credentials }
       const { email } = await api.me();
       const problem = await passphraseProblem(next, email ? [email] : []);
       if (problem) return setError(problem);
-      await changePassphrase(api, { account: creds.userId, kdfSalt: creds.kdfSalt }, current, next.value);
+      await changePassphrase(api, { account: creds.userId, kdfSalt: creds.kdfSalt, ring }, current, next.value);
       setDone(true);
       setOpen(false);
       setCurrent("");
@@ -406,7 +406,7 @@ function Rekey({
   const [open, setOpen] = useState(openAtFirst);
   const [passphrase, setPassphrase] = useState("");
   // The key goes to exactly the devices listed here (decisions §58).
-  const [devices, setDevices] = useState<Device[] | null>(null);
+  const [recipients, setRecipients] = useState<Awaited<ReturnType<typeof rekeyRecipients>> | null>(null);
   const [phase, setPhase] = useState<"idle" | "rotating" | "moving">("idle");
   const [moved, setMoved] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -415,20 +415,23 @@ function Rekey({
   useEffect(() => {
     if (!open) return;
     let current = true;
-    setDevices(null);
-    api.devices().then(
-      (r) => current && setDevices(r.devices),
-      (err) => current && setError(message(err)),
-    );
+    setRecipients(null);
+    // Checked against the key held now: the ring moves on during the re-key.
+    api
+      .devices()
+      .then(({ devices }) => rekeyRecipients(devices, { account: creds.userId, ring }))
+      .then(
+        (r) => current && setRecipients(r),
+        (err) => current && setError(message(err)),
+      );
     return () => {
       current = false;
     };
   }, [api, open]);
-  const recipients = devices && rekeyRecipients(devices);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!devices) return;
+    if (!recipients) return;
     setPhase("rotating");
     setError(null);
     try {
@@ -437,7 +440,7 @@ function Rekey({
         { account: creds.userId, kdfSalt: creds.kdfSalt, ring },
         passphrase,
         {
-          devices,
+          devices: recipients.receive,
           keep: keepLocked(creds),
           onRotated: async (next) => {
             await cacheRing(next, creds);
@@ -491,7 +494,7 @@ function Rekey({
               <RecipientList devices={recipients.receive} self={creds.deviceId} />
               {recipients.left.length > 0 && (
                 <>
-                  <p>These can’t get it, and must be added again:</p>
+                  <p>These don’t, because this browser can’t check their keys. To include one, open ClipSync on it, then open this form again. Otherwise it must be added again:</p>
                   <RecipientList devices={recipients.left} self={creds.deviceId} />
                 </>
               )}
@@ -501,7 +504,7 @@ function Rekey({
           {error && <p className="error">{error}</p>}
           {phase === "moving" && <p className="muted">New key in place. Moving history… {moved} so far. Keep this tab open; if it is interrupted, <code>clipsync rekey --finish</code> resumes it.</p>}
           <div className="row">
-            <button type="submit" className="primary" disabled={phase !== "idle" || !devices}>
+            <button type="submit" className="primary" disabled={phase !== "idle" || !recipients}>
               {phase === "idle" ? "Re-key now" : phase === "rotating" ? "Rotating…" : "Moving history…"}
             </button>
             {phase === "idle" && (

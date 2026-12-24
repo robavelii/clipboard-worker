@@ -24,7 +24,7 @@ describe("the passphrase's KDF", () => {
   it("wraps and opens a vault key under Argon2id, and only under it", async () => {
     const vaultKey = generateVaultKey();
     const opened = await openVault(PASSPHRASE, SALT, ARGON2ID);
-    const wrapped = await wrapVaultKey(opened.kek, vaultKey);
+    const wrapped = await wrapVaultKey(opened.kek, vaultKey, context);
     const again = await openVault(PASSPHRASE, SALT, ARGON2ID);
     expect(await unwrapVaultKey(again.kek, wrapped, context)).toBe(vaultKey);
     expect(again.authProof).toBe(opened.authProof);

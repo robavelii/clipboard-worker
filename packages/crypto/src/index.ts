@@ -205,12 +205,9 @@ const boundKeyAad = ({ account, epoch }: WrappedKeyContext) =>
 
 /**
  * Seal the vault key for storage on the server, as a key that opens only for
- * the account and epoch it is for.
- *
- * Nothing calls this yet: a client must be able to read "k2." before any
- * other writes it (decisions §59).
+ * the account and epoch it is for (decisions §59).
  */
-export async function wrapBoundVaultKey(
+export async function wrapVaultKey(
   kek: CryptoKey,
   vaultKey: VaultKey,
   context: WrappedKeyContext,
@@ -222,20 +219,6 @@ export async function wrapBoundVaultKey(
     fromBase64Url(vaultKey),
   );
   return `${BOUND_KEY_PREFIX}.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ct))}`;
-}
-
-/** Seal the vault key for storage on the server. */
-export async function wrapVaultKey(
-  kek: CryptoKey,
-  vaultKey: VaultKey,
-): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-  const ct = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv },
-    kek,
-    fromBase64Url(vaultKey),
-  );
-  return `${WRAPPED_KEY_PREFIX}.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ct))}`;
 }
 
 /**

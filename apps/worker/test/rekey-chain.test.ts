@@ -12,7 +12,7 @@ import { bootstrap } from "./helpers";
 const clientFor = (creds: Credentials) =>
   new ApiClient("https://clip.test", creds.token, ((input: RequestInfo, init?: RequestInit) => SELF.fetch(input, init)) as typeof fetch);
 
-/** An account with a phone that is offline, and re-keys as a later release will make them. */
+/** An account with a phone that is offline, and its re-keys. */
 async function account() {
   const owner = await bootstrap("owner");
   const phone = await bootstrap("phone");
@@ -26,19 +26,19 @@ async function account() {
   await registerDeviceKey(clientFor(phone), keypair.publicKey, { account: phone.userId, deviceId: phone.deviceId, ring });
 
   const keys = [first];
-  /** `from` is the key the phone's copy is sealed from; null for the older form. */
-  const rekey = async (from: string | null = keys.at(-1)!) => {
+  /** `from` is the key the phone's copy is sealed from. */
+  const rekey = async (from = keys.at(-1)!) => {
     const next = generateVaultKey();
     const epoch = keys.length;
     await client.rotateVault({
       fromEpoch: epoch - 1,
       authProof: opened.authProof,
       authHash,
-      wrappedVaultKey: await wrapVaultKey(opened.kek, next),
+      wrappedVaultKey: await wrapVaultKey(opened.kek, next, { account: owner.userId, epoch }),
       sealedKeys: [
         {
           deviceId: phone.deviceId,
-          sealed: await sealVaultKeyForDevice({ deviceId: phone.deviceId, publicKey: keypair.publicKey }, epoch, next, from ?? undefined),
+          sealed: await sealVaultKeyForDevice({ deviceId: phone.deviceId, publicKey: keypair.publicKey }, epoch, next, from),
         },
       ],
     });
@@ -53,14 +53,6 @@ describe("a device that was offline for a re-key", () => {
     const { keys, rekey, refresh } = await account();
     for (let i = 0; i < 3; i++) await rekey();
     expect(await refresh()).toEqual({ current: 3, keys: { 0: keys[0], 1: keys[1], 2: keys[2], 3: keys[3] } });
-  });
-
-  it("follows a run that an older client had a part in", async () => {
-    const { keys, rekey, refresh } = await account();
-    await rekey();
-    await rekey(null);
-    await rekey();
-    expect((await refresh()).keys["3"]).toBe(keys[3]);
   });
 
   it("does not take a key that was not sealed from the one before it", async () => {

@@ -104,7 +104,7 @@ describe("POST /api/vault/rotate", () => {
   it("moves to the next epoch and hands each sealed copy to its device", async () => {
     const { owner, phone } = await account();
     const res = await rotate(owner.token, {
-      sealedKeys: [{ deviceId: phone.deviceId, sealed: "d1.eph.iv.for-phone" }],
+      sealedKeys: [{ deviceId: phone.deviceId, sealed: "d2.eph.iv.for-phone" }],
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as RotateVaultResponse;
@@ -117,7 +117,7 @@ describe("POST /api/vault/rotate", () => {
     const forPhone = (await (
       await api("/api/vault/sealed", { token: phone.token })
     ).json()) as SealedVaultKeyResponse;
-    expect(forPhone).toEqual({ epoch: 1, sealed: "d1.eph.iv.for-phone", earlier: [] });
+    expect(forPhone).toEqual({ epoch: 1, sealed: "d2.eph.iv.for-phone", earlier: [] });
 
     const forOwner = (await (
       await api("/api/vault/sealed", { token: owner.token })
@@ -167,13 +167,22 @@ describe("POST /api/vault/rotate", () => {
     await api(`/api/devices/${phone.deviceId}`, { method: "DELETE", token: owner.token, body: { authProof: PROOF } });
 
     const toRevoked = await rotate(owner.token, {
-      sealedKeys: [{ deviceId: phone.deviceId, sealed: "d1.a.b.c" }],
+      sealedKeys: [{ deviceId: phone.deviceId, sealed: "d2.a.b.c" }],
     });
     expect(toRevoked.status).toBe(400);
     const toStranger = await rotate(owner.token, {
-      sealedKeys: [{ deviceId: "dev_nobody", sealed: "d1.a.b.c" }],
+      sealedKeys: [{ deviceId: "dev_nobody", sealed: "d2.a.b.c" }],
     });
     expect(toStranger.status).toBe(400);
+  });
+
+  it("turns away a client that seals copies its devices would refuse", async () => {
+    const { owner, phone } = await account();
+    const res = await rotate(owner.token, { sealedKeys: [{ deviceId: phone.deviceId, sealed: "d1.a.b.c" }] });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ message: expect.stringMatching(/update this client/) });
+    const key = (await (await api("/api/vault/key", { token: owner.token })).json()) as VaultKeyResponse;
+    expect(key.keyEpoch).toBe(0);
   });
 
   it("does not list a revoked device as needing a key", async () => {
@@ -289,7 +298,7 @@ describe("revocation and sealed keys", () => {
   it("deletes a revoked device's sealed copies", async () => {
     const { owner, phone } = await account();
     await rotate(owner.token, {
-      sealedKeys: [{ deviceId: phone.deviceId, sealed: "d1.eph.iv.for-phone" }],
+      sealedKeys: [{ deviceId: phone.deviceId, sealed: "d2.eph.iv.for-phone" }],
     });
     await api(`/api/devices/${phone.deviceId}`, { method: "DELETE", token: owner.token, body: { authProof: PROOF } });
     const row = await env.DB.prepare(

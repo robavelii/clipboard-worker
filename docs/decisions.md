@@ -2178,12 +2178,17 @@ nothing afterwards.
 **The re-key carries them forward.** The device running it holds both keys, so
 it checks each voucher under the old one and makes the next under the new.
 Without that, a device that slept through one re-key would have none at the
-next. A key it can't check gets no new voucher, and that device makes its own
-when it picks the re-key up.
+next.
 
-**Published first, relied on later.** The web app updates when the server
-deploys, agents when a release is tagged. So clients publish vouchers first,
-and re-keys come to rely on them once every device has had time to update.
+**A key without a voucher gets nothing.** v0.9.0 published vouchers and relied
+on none, because agents update only when a release is tagged. Re-keys now seal
+only to keys the device running them can check, and name the devices left out
+before asking for a yes. Starting ClipSync on such a device publishes its
+voucher, so it can be included instead of enrolled again.
+
+**A recovery key without one stops the re-key.** Sealing to it would trust the
+server's word. Leaving it behind would take away the way back in, just when
+someone has lost a device. So the owner makes a new recovery key first.
 
 Traps:
 - An older client registers its key on every start and sends no voucher. That
@@ -2193,7 +2198,7 @@ Traps:
   voucher is for the old epoch and must not replace the one the re-key made,
   so the request names the epoch and the server keeps only the current one's.
 - A recovery key made before this has no voucher, and devices must not add one
-  later. Making a new recovery key gives it one.
+  later: they would be vouching for whatever the server lists.
 
 ## 57. A link carries a secret as well as a key
 
@@ -2243,17 +2248,23 @@ is left out and named afterwards; one revoked in between is dropped.
 anything but yes. That breaks a script that only set `CLIPSYNC_PASSPHRASE`; it
 has to add `--yes`, which is the point of asking.
 
-## 59. A wrapped key will name its account and epoch
+## 59. A wrapped key names its account and epoch
 
 `k1.` seals the vault key under the passphrase and says nothing about which
 key it is. `k2.` is the same seal with the account id and the epoch as
 AES-GCM's associated data, so it opens only as the key it was made as.
 
-**This release reads `k2.` and still writes `k1.`.** An account has one wrapped
-key for all its devices, so the first `k2.` written would lock out any agent
-that can't read one, the next time it needs the passphrase. The web app
-updates with the server; agents update when a release is tagged. Writing
-starts one release later, and the server accepts both from now on.
+**v0.9.0 read `k2.`; writing it came after.** An account has one wrapped key
+for all its devices, so the first `k2.` written locks out any agent that can't
+read one, the next time it needs the passphrase. The web app updates with the
+server; agents update when a release is tagged. An account's key becomes a `k2.`
+at its next passphrase change, recovery or re-key.
+
+**Nothing turns a `k1.` into a `k2.` on its own word.** A `k1.` opens as any
+epoch's, so an outdated one would be sealed as the current one for good. A
+passphrase change therefore checks that the key it opened is the one the device
+holds, as a re-key does. Unlocking on a new device has nothing to check it
+against, and leaves it as it is.
 
 **Unlocking takes the account's details whole.** `unlockVault` is given the
 credentials, or the account id with a fresh `api.vaultKey()`, instead of the
@@ -2264,20 +2275,20 @@ Trap: `k1.` stays readable, so a client can't yet tell a key of an earlier
 epoch from the current one. That needs `k1.` refused, which can follow only
 when no account has one left.
 
-## 60. A re-key's copies will be sealed from the key they replace
+## 60. A re-key's copies are sealed from the key they replace
 
-A re-key seals the new vault key to each device's public key (`d1.`). `d2.`
-adds one input to that seal, a key derived from the vault key being replaced.
+A re-key seals the new vault key to each device's public key. That was `d1.`;
+`d2.` adds one input to that seal, a key derived from the vault key being replaced.
 Both ends hold that key and the server doesn't, so a copy that opens was made
 by a device of the account.
 
 **It goes in as HKDF's salt**, as a link's secret does (§57), rather than as a
 separate MAC. There is one check instead of two, and none to forget.
 
-**This release reads `d2.` and still writes `d1.`**, for the reason in §59: a
-device that can't read its copy has to be enrolled again. The server takes
-both. Refusing `d1.` comes after writing `d2.`, and needs the server to turn
-away re-keys from clients that would still write it.
+**Devices take nothing else.** v0.9.0 read both, so that agents had time to
+update. The server turns away a re-key that brings a `d1.`: the client making
+it is older, and every other device would refuse its copy. A device that had
+not yet picked up a `d1.` when it was updated has to be enrolled again.
 
 **The server keeps each device's last sixteen copies.** It used to keep only
 the newest, which was enough when each stood alone. A `d2.` copy opens only
@@ -2286,9 +2297,6 @@ all three in turn. It gets the keys in between as well, and can read clips
 that were not yet moved to the newest one.
 
 Traps:
-- A copy in the middle that doesn't open is skipped, not fatal. The one after
-  may be a `d1.`, which needs no earlier key. Only the current epoch's copy has
-  to open.
 - The recovery key's copy stays `d1.`. It is opened from the recovery key
   alone, by someone who has no earlier vault key.
 
