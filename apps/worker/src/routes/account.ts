@@ -30,6 +30,7 @@ import { sha256, timingSafeEqual } from "../ids";
 import { deleteBlobs } from "../r2";
 import { accountRecoveryRoutes } from "./recovery";
 import { passphraseLimit, rateLimit } from "../limits";
+import { storeCode } from "../mail-limit";
 import { requireEmail, sixDigits } from "./signup";
 
 const CODE_TTL_MS = 15 * 60 * 1000;
@@ -242,14 +243,22 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
 
     const code = sixDigits();
     const now = Date.now();
-    const stored = await c.env.DB.prepare(
-      `INSERT INTO email_changes (user_id, email, code_hash, sent_at, expires_at, attempts) VALUES (?1, ?2, ?3, ?4, ?5, 0)
-       ON CONFLICT(user_id) DO UPDATE SET email = ?2, code_hash = ?3, sent_at = ?4, expires_at = ?5, attempts = 0
-        WHERE email_changes.sent_at < ?6`,
-    )
-      .bind(userId, email, await sha256(code), now, now + CODE_TTL_MS, now - RESEND_AFTER_MS)
-      .run();
-    if (stored.meta.changes) {
+    const codeHash = await sha256(code);
+    const send = await storeCode(c.env, {
+      table: "email_changes",
+      email,
+      codeHash,
+      now,
+      store: (allowed) =>
+        c.env.DB.prepare(
+          `INSERT INTO email_changes (user_id, email, code_hash, sent_at, expires_at, attempts)
+           SELECT ?, ?, ?, ?, ?, 0 WHERE ${allowed.sql}
+           ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, code_hash = excluded.code_hash,
+                  sent_at = excluded.sent_at, expires_at = excluded.expires_at, attempts = 0
+            WHERE email_changes.sent_at < ?`,
+        ).bind(userId, email, codeHash, now, now + CODE_TTL_MS, ...allowed.values, now - RESEND_AFTER_MS),
+    });
+    if (send) {
       await c.env.MAILER.send({
         to: email,
         subject: `Your ClipSync code: ${code}`,

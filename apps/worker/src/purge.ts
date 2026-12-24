@@ -3,6 +3,7 @@
 import type { SyncEvent } from "@clipsync/protocol";
 import { protectStored } from "./at-rest";
 import { deleteBlobs } from "./r2";
+import { purgeMailCounts } from "./mail-limit";
 import { SIGNIN_WINDOW_MS } from "./signin-attempts";
 
 /** An upload no clip adopted within this long was abandoned. */
@@ -49,6 +50,7 @@ export async function purgeExpired(env: Env, now: number): Promise<PurgeResult> 
     expireLinkRequests(env.DB, now),
     env.DB.prepare("DELETE FROM invites WHERE expires_at < ?").bind(now),
     env.DB.prepare("DELETE FROM signin_attempts WHERE window_start < ?").bind(now - SIGNIN_WINDOW_MS),
+    purgeMailCounts(env.DB, now),
     // Kept for the day they are counted over; they hold no address.
     env.DB.prepare("DELETE FROM deletion_codes WHERE expires_at < ?1 AND day_start < ?1 - 86400000").bind(now),
     ...CODE_TABLES.map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE expires_at < ?`).bind(now)),
