@@ -2,13 +2,13 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { ApiClient } from "@clipsync/client";
 import { deleteAccountWithPassphrase, revokeWithPassphrase, setAccountEmail } from "@clipsync/client/account";
 import { rekeyRecipients, rekeyVault } from "@clipsync/client/rekey";
-import { currentKey, readClip, ringKeysFrom, type VaultRing } from "@clipsync/client/ring";
+import { currentKey, readClip, ringKeysFrom, type LockedRing } from "@clipsync/client/ring";
 import { changePassphrase } from "@clipsync/client/vault";
 import { DecryptError } from "@clipsync/crypto";
 import type { AccountPlan, BlobUsageResponse, Credentials, Device, WhoAmI } from "@clipsync/protocol";
 import { NewPassphrase, NONE_CHOSEN, passphraseProblem } from "./NewPassphrase";
 import { RecoveryPanel } from "./Recovery";
-import { cacheRing, isPersisted } from "./session";
+import { cacheRing, isPersisted, keepLocked } from "./session";
 import { ago, bytes } from "./time";
 
 export type Section = "devices" | "security" | "account" | "plan";
@@ -44,12 +44,12 @@ const PLATFORM: Record<string, string> = {
 interface Props {
   api: ApiClient;
   creds: Credentials;
-  ring: VaultRing;
+  ring: LockedRing;
   section: Section;
   onSection: (section: Section) => void;
   onBack: () => void;
   /** A re-key moved this tab to a new ring. */
-  onRing: (ring: VaultRing) => void;
+  onRing: (ring: LockedRing) => void;
   onSignOut: () => void;
   /** The account is gone: forget everything. */
   onDeleted: () => void;
@@ -362,7 +362,7 @@ function ChangePassphrase({ api, creds }: { api: ApiClient; creds: Credentials }
   );
 }
 
-function KeepUnlocked({ ring }: { ring: VaultRing }) {
+function KeepUnlocked({ ring }: { ring: LockedRing }) {
   const [persisted, setPersisted] = useState(isPersisted);
   return (
     <Group
@@ -375,8 +375,8 @@ function KeepUnlocked({ ring }: { ring: VaultRing }) {
           type="checkbox"
           checked={persisted}
           onChange={(e) => {
-            cacheRing(ring, e.target.checked);
-            setPersisted(e.target.checked);
+            // A browser that can't store keys can't keep them: show what is so.
+            void cacheRing(ring, e.target.checked).then(() => setPersisted(isPersisted()));
           }}
         />
         <span>Stay open after the tab closes</span>
@@ -395,8 +395,8 @@ function Rekey({
 }: {
   api: ApiClient;
   creds: Credentials;
-  ring: VaultRing;
-  onRing: (ring: VaultRing) => void;
+  ring: LockedRing;
+  onRing: (ring: LockedRing) => void;
   open: boolean;
   reason: string | null;
 }) {
@@ -435,8 +435,9 @@ function Rekey({
         passphrase,
         {
           devices,
-          onRotated: (next) => {
-            cacheRing(next);
+          keep: keepLocked(creds),
+          onRotated: async (next) => {
+            await cacheRing(next);
             onRing(next);
             setPhase("moving");
           },
@@ -647,7 +648,7 @@ function EmailGroup({
   );
 }
 
-function ExportGroup({ api, creds, ring }: { api: ApiClient; creds: Credentials; ring: VaultRing }) {
+function ExportGroup({ api, creds, ring }: { api: ApiClient; creds: Credentials; ring: LockedRing }) {
   const [busy, setBusy] = useState(false);
   const [count, setCount] = useState(0);
   const [error, setError] = useState<string | null>(null);

@@ -51,6 +51,9 @@ const IV_BYTES = 12;
 const SALT_BYTES = 16;
 
 import { fromBase64Url, toBase64Url } from "./base64";
+import { chainKey } from "./device";
+import type { HeldVaultKey, LockedVaultKey } from "./locked";
+import { verifyKeyVoucher, voucherKey, vouchForKey } from "./voucher";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -291,6 +294,27 @@ export async function vaultKeysFrom(
   ]);
 
   return { enc: encKey, dedupe: dedupeKey };
+}
+
+/**
+ * Everything a device does with a vault key day to day, as keys that can't be
+ * read out. What needs the vault key itself (handing it to a new device,
+ * wrapping it) is left to whoever can open it with the passphrase.
+ */
+export async function lockVaultKey(vaultKey: VaultKey, saltB64: string): Promise<LockedVaultKey> {
+  const [keys, voucher, chain] = await Promise.all([
+    vaultKeysFrom(vaultKey, saltB64),
+    voucherKey(vaultKey),
+    chainKey(vaultKey),
+  ]);
+  return { ...keys, voucher, chain };
+}
+
+/** Whether `held` is `vaultKey`. A locked key can't be read, so it checks what the other vouches for. */
+export async function isSameVaultKey(held: HeldVaultKey, vaultKey: VaultKey): Promise<boolean> {
+  if (typeof held === "string") return held === vaultKey;
+  const probe = { kind: "device", account: "", id: "", epoch: 0, publicKey: "" } as const;
+  return verifyKeyVoucher(held, probe, await vouchForKey(vaultKey, probe));
 }
 
 /**
@@ -559,5 +583,6 @@ export async function verifyKeys(
 export * from "./link";
 export * from "./invite";
 export * from "./device";
+export * from "./locked";
 export * from "./recovery";
 export * from "./voucher";

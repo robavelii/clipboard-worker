@@ -17,12 +17,14 @@ import {
   authHashOf,
   createRecovery,
   generateRecoveryKey,
+  isSameVaultKey,
   openRecovery,
   openVault,
   recoveryProofOf,
   unwrapVaultKey,
   vouchForKey,
   wrapVaultKey,
+  type HeldVaultKey,
   type VaultKey,
   type VouchedKey,
 } from "@clipsync/crypto";
@@ -36,18 +38,19 @@ import { openAccount } from "./vault";
  */
 export async function setUpRecovery(
   api: ApiClient,
-  opts: { account: string; passphrase: string; kdfSalt: string; vaultKey: VaultKey },
+  opts: { account: string; passphrase: string; kdfSalt: string; vaultKey: HeldVaultKey },
 ): Promise<string> {
   const { wrappedVaultKey, keyEpoch, kdf } = await api.vaultKey();
   if (!wrappedVaultKey) throw new Error("this account has no wrapped vault key yet -- unlock it once first");
   const opened = await openVault(opts.passphrase, opts.kdfSalt, kdf);
   // A wrong passphrase fails here (DecryptError), before anything is sent.
-  if ((await unwrapVaultKey(opened.kek, wrappedVaultKey, { account: opts.account, epoch: keyEpoch })) !== opts.vaultKey) {
+  const vaultKey = await unwrapVaultKey(opened.kek, wrappedVaultKey, { account: opts.account, epoch: keyEpoch });
+  if (!(await isSameVaultKey(opts.vaultKey, vaultKey))) {
     throw new Error("the passphrase opens a different vault key than this device holds -- restart it to pick up a re-key first");
   }
   const recoveryKey = await generateRecoveryKey();
-  const material = await createRecovery(recoveryKey, opts.account, opts.vaultKey, keyEpoch);
-  const voucher = await vouchForKey(opts.vaultKey, recoveryKeyOf(opts.account, keyEpoch, material.publicKey));
+  const material = await createRecovery(recoveryKey, opts.account, vaultKey, keyEpoch);
+  const voucher = await vouchForKey(vaultKey, recoveryKeyOf(opts.account, keyEpoch, material.publicKey));
   await api.setRecovery({ authProof: opened.authProof, ...material, voucher });
   return recoveryKey;
 }

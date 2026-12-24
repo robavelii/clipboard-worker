@@ -259,10 +259,10 @@ fragment instead, which browsers never send, so it does not depend on the
 service worker. Either way the page scrubs the text from the address bar
 once it has read it.
 
-**The cost is the unlock.** Sharing opens a fresh tab, and the vault key lives
-in sessionStorage, so every share would demand the passphrase. That is enough
-friction that nobody would use it. The fix is an opt-in to localStorage,
-default on for phones, stated plainly on the join screen: anyone who can unlock
+**The cost is the unlock.** Sharing opens a fresh tab, and the vault's keys are
+one tab's (§20), so every share would demand the passphrase. That is enough
+friction that nobody would use it. The fix is an opt-in to keep them for every
+tab, default on for phones, stated plainly on the join screen: anyone who can unlock
 the phone can then read the clipboard history. It is the same bargain as any
 notes app, but it is a bargain and it should be visible rather than assumed.
 
@@ -439,8 +439,9 @@ fully removes a device; this only stops one from taking over.
 
 ## 20. A strict CSP on the web UI
 
-The web UI can keep the vault key in `localStorage` (decision 13), which makes
-script injection the one bug that turns into reading someone's clipboard. A
+The web UI holds keys that open the clipboard, and can keep them after the tab
+closes (decision 13), which makes script injection the one bug that turns into
+reading it. A
 Content-Security-Policy is the cheap defence, and it only helps if it is
 strict: a policy with `'unsafe-inline'` stops almost nothing that matters.
 
@@ -456,6 +457,47 @@ the build, also found a bug that had nothing to do with it: approving a device
 link from the web UI had never worked, because the shared link helpers built
 URLs with `new URL(path, "")`, which throws for the same-origin base the web
 UI uses.
+
+### Keys the page can't read
+
+The CSP is what stops a script getting in. For the day one does, the browser no
+longer has the vault key to give it. That used to sit in `sessionStorage`, or
+`localStorage` on a phone, as text: one line of script, or a look through the
+browser's profile, took the key to every clip, past and future.
+
+**It keeps the four keys at the end of the derivation, and not the vault key.**
+Content, dedupe tags, vouchers (§56) and opening the next re-key's copy (§60),
+each a non-extractable `CryptoKey` good for that one thing (`lockVaultKey`).
+Importing the vault key itself as a non-extractable HKDF key would be less code
+and look the same, but whoever may derive from a key can derive an
+*extractable* copy of everything under it. For the same reason the re-key's
+salt became an HMAC key, and HKDF is written out for that one case: WebCrypto
+takes a salt only as bytes.
+
+**The passphrase adds a device.** An invite and an approval hand over the vault
+key itself, so the browser opens it with the passphrase, for that one use. So
+it can no longer be done from an unlocked browser somebody left open. The price
+is typing it, and that a browser which joined by QR can't add another unless
+its owner knows the passphrase. Approving a link asks once even when the
+browser is locked. Asking twice in a row would teach people to type it at
+anything. The agent and the tray still hold the key, in their 0600 files, and
+don't ask.
+
+**One tab's keys, in a store all tabs share.** A `CryptoKey` can only be kept in
+IndexedDB, which outlives the tab. `sessionStorage` holds the id of the tab's
+entry (`localStorage`, when it is to stay open), and the tab holds a Web Lock of
+that name. An entry nobody holds is deleted by the service worker ten seconds
+after a tab closes, or by the next page to open. A browser that is killed keeps
+an unused entry until then. One with no IndexedDB (some private windows) holds
+its keys in memory, and a reload asks for the passphrase.
+
+**What it doesn't do.** A script in the page can use the keys while it runs,
+and read what is typed there, the passphrase included. After a re-key it can
+also open this browser's copy of the new vault key, as the page itself must
+(§22). And the page's code still comes from the server.
+
+Trap: the worker hears that a page is closing while the page still holds its
+lock, so looking at once finds nothing to delete.
 
 ## 21. Limits keyed by address, skipped without one
 
@@ -1977,7 +2019,9 @@ Choices:
   invite's claim would only duplicate that.
 
 The invite still lasts five minutes and works once. The panel counts down,
-and offers a new code once it has expired.
+and offers a new code once it has expired. Each code takes the passphrase,
+typed in the browser that shows it and not on the phone: that browser can't
+read its own vault key (§20).
 
 ## 53. The docs are static pages the server serves at /docs
 

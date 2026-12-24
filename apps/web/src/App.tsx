@@ -2,19 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clockWarning } from "@clipsync/client/clock";
 import { ApiClient } from "@clipsync/client";
 import { NoSealedKeyError } from "@clipsync/client/rekey";
-import {
-  currentKey,
-  ringKeysFrom,
-  type RingKeys,
-  type VaultRing,
-} from "@clipsync/client/ring";
-import type { Device, SyncEvent } from "@clipsync/protocol";
+import { ringKeysFrom, type LockedRing, type RingKeys } from "@clipsync/client/ring";
+import { vaultKeyWithPassphrase } from "@clipsync/client/vault";
+import type { Credentials, Device, SyncEvent } from "@clipsync/protocol";
 import {
   cachedRing,
   clearSession,
   forgetVaultKey,
   loadCredentials,
   syncRing,
+  unlockWithPassphrase,
 } from "./session";
 import { EnrolScreen, UnlockScreen } from "./screens";
 import { LinkApproval, readLinkFromLocation } from "./LinkApproval";
@@ -26,6 +23,7 @@ import { LatestCard, latestFromElsewhere } from "./Latest";
 import { PhoneSetup } from "./PhoneSetup";
 import { Checklist } from "./Checklist";
 import { AddDevice } from "./AddDevice";
+import type { OpenVaultKey } from "./VaultKeyForm";
 import { History } from "./History";
 import { Settings, sectionFromPath, type Section } from "./Settings";
 import { isTouchFirst } from "./clipboard";
@@ -33,7 +31,9 @@ import { useClips, useSync } from "@clipsync/react";
 
 export function App() {
   const [creds, setCreds] = useState(loadCredentials);
-  const [ring, setRing] = useState<VaultRing | null>(null);
+  const [ring, setRing] = useState<LockedRing | null>(null);
+  /** Whose cached keys were looked up. Until then, locked and unlocked look the same. */
+  const [restoredFor, setRestoredFor] = useState<Credentials | null>(null);
   const [keys, setKeys] = useState<RingKeys | null>(null);
   /** A re-key left this device out: only the passphrase gets it back in. */
   const [stranded, setStranded] = useState(false);
@@ -78,10 +78,19 @@ export function App() {
   // Restore from the tab's cached vault keys on reload. No PBKDF2 needed --
   // the expensive step only happens at unlock.
   useEffect(() => {
-    if (!creds || ring || needsPassphrase) return;
-    const cached = cachedRing();
-    if (cached) setRing(cached);
-  }, [creds, ring, needsPassphrase]);
+    if (!creds) return;
+    let live = true;
+    void cachedRing(creds)
+      .catch(() => null)
+      .then((cached) => {
+        if (!live) return;
+        setRing(cached);
+        setRestoredFor(creds);
+      });
+    return () => {
+      live = false;
+    };
+  }, [creds]);
 
   // HKDF only. Not cleared while the next set derives, so picking up a
   // re-key does not flash the unlock screen.
@@ -184,15 +193,29 @@ export function App() {
 
   if (!creds) return <Centered><EnrolScreen onEnrolled={() => setCreds(loadCredentials())} /></Centered>;
 
-  // An approval seals the vault key, so it waits behind the unlock screen
-  // like everything else.
-  if (link && ring && !needsPassphrase) {
+  if (restoredFor !== creds) return null;
+
+  // Adding a device hands it the vault key, which this browser can't read:
+  // the passphrase opens it, for that one use (decisions §20).
+  const openVaultKey: OpenVaultKey = async (passphrase) => {
+    const api = new ApiClient("", creds.token);
+    let held = ring;
+    if (!held) {
+      held = await unlockWithPassphrase(api, passphrase, creds);
+      setRing(held);
+    }
+    return vaultKeyWithPassphrase(api, { account: creds.userId, kdfSalt: creds.kdfSalt, ring: held }, passphrase);
+  };
+
+  // Before the unlock screen: approving asks for the passphrase itself, and
+  // asking twice in a row would teach people to type it anywhere.
+  if (link && !needsPassphrase) {
     return (
       <Centered>
         <LinkApproval
           link={link}
           token={creds.token}
-          vaultKey={currentKey(ring)}
+          openVaultKey={openVaultKey}
           onClose={closeLink}
         />
       </Centered>
@@ -284,7 +307,7 @@ export function App() {
       token={creds.token}
       account={creds.userId}
       deviceId={creds.deviceId}
-      vaultKey={currentKey(ring)}
+      openVaultKey={openVaultKey}
       stranded={stranded}
       onRefreshRing={refreshRing}
       onUnlockAgain={() => setNeedsPassphrase(true)}
@@ -319,7 +342,7 @@ function Workspace({
   token,
   account,
   deviceId,
-  vaultKey,
+  openVaultKey,
   stranded,
   onRefreshRing,
   onUnlockAgain,
@@ -333,8 +356,8 @@ function Workspace({
   /** The user id envelopes are bound to. */
   account: string;
   deviceId: string;
-  /** The current vault key: what an invite seals for the phone that scans it. */
-  vaultKey: string;
+  /** For what an invite seals for the phone that scans it. */
+  openVaultKey: OpenVaultKey;
   stranded: boolean;
   onRefreshRing: () => Promise<void>;
   onUnlockAgain: () => void;
@@ -375,6 +398,12 @@ function Workspace({
     },
     [applyEvent, keys, onRefreshRing, refreshDevices],
   );
+  // The same for a clip found by loading the list: a tab that was asleep, or
+  // on another screen, never hears of the re-key.
+  const behind = clips.some((clip) => clip.keyEpoch > keys.current);
+  useEffect(() => {
+    if (behind) void onRefreshRing();
+  }, [behind, onRefreshRing]);
   const { status, connected, clockOffsetMs } = useSync(api, onEvent);
   // A fast clock makes a device ignore others' clips; the history here ignores none.
   const slowClock = clockOffsetMs !== null && clockOffsetMs < 0 ? clockWarning(clockOffsetMs) : null;
@@ -516,7 +545,7 @@ function Workspace({
         onStale={onRefreshRing}
       />
 
-      {adding && <AddDevice api={api} vaultKey={vaultKey} devices={devices} onClose={() => setAdding(false)} />}
+      {adding && <AddDevice api={api} openVaultKey={openVaultKey} devices={devices} onClose={() => setAdding(false)} />}
 
       {signedOut && (
         <section className="notice bad" role="status" aria-label="A device was signed out">
