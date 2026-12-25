@@ -90,6 +90,8 @@ types the passphrase twice and the server relays only what it cannot open.
 The [security model](apps/web/docs/security.md) says exactly what is and isn't
 protected.
 
+Found a security problem? [Report it privately](SECURITY.md).
+
 ## Development
 
 ```bash
