@@ -16,7 +16,7 @@
   "dependencies": {
     "@clipsync/crypto": "*",
     "@clipsync/protocol": "*",
-    "hono": "^4.13.18"
+    "hono": "^4.13.28"
   },
   "devDependencies": {
     "@clipsync/client": "*",
