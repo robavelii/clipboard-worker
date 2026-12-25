@@ -21,6 +21,10 @@ In the web app: **Settings → Security → Change passphrase**. It asks for the
 current passphrase first. Your other devices carry on without doing anything,
 because they hold the vault key, not the passphrase.
 
+A passphrase chosen before v0.10.0 is protected by an older, cheaper-to-guess
+method. Changing it, even to the same one, moves it to
+[the current one](security.md#keys).
+
 Both suggest a new one, six random words, and refuse one that would be easy to
 guess. That is checked only when a passphrase is chosen: one you already have
 keeps working.
@@ -116,9 +120,9 @@ from any device holding the old key. It is safe to run twice:
 clipsync rekey --finish
 ```
 
-A device that never registered a device key (one that has not run since device
-keys were added) is listed at the end. It can still read old clips but not new
-ones: enrol it again. A browser can simply unlock with the passphrase.
+A device that got no copy of the new key can still read old clips but not new
+ones, and is listed again at the end: enrol it again. A browser can simply unlock
+with the passphrase.
 
 ## Accounts from before the vault key
 

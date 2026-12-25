@@ -65,7 +65,7 @@ tar -xzf clipsync-linux-x64.tar.gz
 ./clipsync install
 ```
 
-Releases after v0.9.0 also carry a signed record of which commit and workflow
+Releases from v0.10.0 also carry a signed record of which commit and workflow
 built each file. The checksums only catch a damaged download; this catches a file
 that was swapped after it was built. With the
 [GitHub CLI](https://cli.github.com) (2.49 or later):
@@ -165,7 +165,7 @@ If the agent picks the wrong one, set `CLIPSYNC_CLIPBOARD` to `wayland`, `x11`,
 A release installed as a service keeps itself current. A minute after it
 starts, and then daily, it checks for a newer release, downloads it, checks it
 against `SHA256SUMS`, runs it once to confirm it is that release, and restarts
-onto it. Agents after v0.9.0 carry the public half of the key that signs
+onto it. Agents from v0.10.0 carry the public half of the key that signs
 releases, and refuse one it didn't sign.
 
 ```bash

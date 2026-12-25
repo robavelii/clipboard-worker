@@ -48,9 +48,19 @@ its own inside the server's budgets. A plan can limit:
 
 An empty column means no limit of the plan's own. A server starts with
 `unlimited`, which sets none, and `free`. New signups get the plan named by
-`SIGNUP_PLAN` (`CLIPSYNC_SIGNUP_PLAN` for `clipsync serve`). The hosted
-service at [clip.rfh.et](https://clip.rfh.et) sets its own numbers; its
-[pricing page](https://clip.rfh.et/pricing) lists them.
+`SIGNUP_PLAN` (`CLIPSYNC_SIGNUP_PLAN` for `clipsync serve`). `free` starts as:
+
+| | `free` |
+| --- | --- |
+| Devices | 3 |
+| Unpinned text, images and files kept | 7 days |
+| Files other than images | not synced |
+| Images held | 50 MB |
+| Clips kept, not counting pins | 5,000, and 25 MB of text |
+| Uploads and downloads a month | 2,000 and 20,000 |
+
+An operator can change these, so a server's own numbers are the ones in
+**Settings → Plan**.
 
 A clip keeps the expiry it was written with: moving to another plan changes
 how long new clips live, not old ones. Pinned clips never expire, which is
@@ -64,7 +74,7 @@ used this month. `clipsync status` shows the server's budgets.
 Past `max_clips` or `clip_bytes`, an account's own oldest unpinned clips are
 deleted. They are counted every 50 copies, so there can be a few more for a
 while. Pinned clips stay, but have to fit the same two numbers on their own:
-past them, a new pin is refused. On `free` they start at 5,000 clips and 25 MB.
+past them, a new pin is refused.
 
 An account can write 120 clips a minute, from all its devices together. Past
 that the server answers 429, and the agent tries again by itself.

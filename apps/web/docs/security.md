@@ -174,7 +174,7 @@ else on that host is on HTTPS too.
 - **The server's own code.** The web app's code comes from the server. If the
   server were compromised, it could send you a version that steals your key. The
   agent doesn't have that problem: the documented installer, the program and its
-  updates all come from GitHub, and from the release after v0.9.0 an agent
+  updates all come from GitHub, and an agent from v0.10.0 on
   accepts only updates signed with ClipSync's release key. An installer fetched from a server's own
   `/install.sh` trusts that server.
 - **The device itself.** The agent keeps the vault key and its device key in
