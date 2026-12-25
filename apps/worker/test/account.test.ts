@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { authHashOf, openVault } from "@clipsync/crypto";
 import type { AccountExport, Credentials, MintSignupInviteResponse } from "@clipsync/protocol";
 import { outbox } from "../src/mail";
+import { purgeExpired } from "../src/purge";
 import { ADMIN_SECRET, api, bootstrap, v2Envelope } from "./helpers";
 
 const PASSPHRASE = `delete test ${crypto.randomUUID()}`;
@@ -80,9 +81,9 @@ describe("deleting an account", () => {
     const ada = await account(`bo-${crypto.randomUUID()}@example.org`);
     await textClip(ada);
     const blob = await imageClip(ada);
-    // An approved link request still holding a sealed key for one of its devices.
+    // An approved link request still holding a key one of its devices sealed.
     await env.DB.prepare(
-      `INSERT INTO link_requests (id, public_key, device_name, platform, pickup_hash, created_at, expires_at, approved_at, device_id, wrapped_secret)
+      `INSERT INTO link_requests (id, public_key, device_name, platform, pickup_hash, created_at, expires_at, approved_at, approved_by, wrapped_secret)
        VALUES ('lnk_test', 'pk', 'phone', 'android', 'h', 0, ?, 1, ?, 'sealed')`,
     )
       .bind(Date.now() + 60_000, ada.deviceId)
@@ -101,6 +102,22 @@ describe("deleting an account", () => {
     expect((await api(`/api/clips/${ownerClip}`, { token: owner.token })).status).toBe(200);
   });
 
+  it("removes an account with more files than a query can name", async () => {
+    const who = await account(`many-${crypto.randomUUID()}@example.org`);
+    await env.DB.batch(
+      Array.from({ length: 250 }, (_, i) =>
+        env.DB.prepare(
+          "INSERT INTO blobs (id, user_id, chunks, size, created_at, attached_at) VALUES (?, ?, 1, 1, 1, 1)",
+        ).bind(`blob_many_${i}`, who.userId),
+      ),
+    );
+    const { authProof } = await openVault(PASSPHRASE, who.kdfSalt);
+    const gone = await api("/api/account", { method: "DELETE", token: who.token, body: { authProof } });
+    expect(gone.status).toBe(200);
+    expect(await count("SELECT COUNT(*) AS n FROM users WHERE id = ?", who.userId)).toBe(0);
+    expect(await count("SELECT COUNT(*) AS n FROM blobs WHERE user_id = ?", who.userId)).toBe(0);
+  });
+
   it("needs the passphrase's proof or the mailed code, not just a token", async () => {
     const email = `cy-${crypto.randomUUID()}@example.org`;
     const ada = await account(email);
@@ -114,6 +131,29 @@ describe("deleting an account", () => {
     const code = /\b(\d{6})\b/.exec(mail.text)![1]!;
     expect((await api("/api/account", { method: "DELETE", token: ada.token, body: { emailCode: code } })).status).toBe(200);
     expect((await api("/api/auth/me", { token: ada.token })).status).toBe(401);
+  });
+
+  it("mails at most five codes a day, and the passphrase still works", async () => {
+    const email = `fin-${crypto.randomUUID()}@example.org`;
+    const fin = await account(email);
+    const ask = async () => {
+      // A minute later, so only the daily limit is in the way.
+      await env.DB.prepare("UPDATE deletion_codes SET sent_at = sent_at - 61000").run();
+      return (await api("/api/account/deletion-code", { method: "POST", token: fin.token })).status;
+    };
+    for (let i = 0; i < 5; i++) expect(await ask()).toBe(202);
+    expect(await ask()).toBe(429);
+    expect(outbox.filter((m) => m.to === email)).toHaveLength(5);
+
+    // The purge doesn't start the day over, though the code itself is long dead.
+    await env.DB.prepare("UPDATE deletion_codes SET expires_at = 1").run();
+    await purgeExpired(env, Date.now());
+    expect(await ask()).toBe(429);
+    await env.DB.prepare("UPDATE deletion_codes SET day_start = day_start - 86400000").run();
+    expect(await ask()).toBe(202);
+
+    const { authProof } = await openVault(PASSPHRASE, fin.kdfSalt);
+    expect((await api("/api/account", { method: "DELETE", token: fin.token, body: { authProof } })).status).toBe(200);
   });
 
   it("refuses a mailed code for an account with no address", async () => {
@@ -173,14 +213,23 @@ describe("the account's address", () => {
     expect(signin.status).toBe(200);
   });
 
-  it("tells the old address when it changes, and refuses one another account has", async () => {
+  it("refuses one another account has, but only to someone with the code mailed there", async () => {
+    const taken = `taken-${crypto.randomUUID()}@example.org`;
+    await account(taken);
+    const ada = await account(`ada-${crypto.randomUUID()}@example.org`);
+    const { authProof } = await openVault(PASSPHRASE, ada.kdfSalt);
+    const put = (code: string) => api("/api/account/email", { method: "PUT", token: ada.token, body: { email: taken, code, authProof } });
+
+    expect((await api("/api/account/email/code", { method: "POST", token: ada.token, body: { email: taken } })).status).toBe(202);
+    const code = codeFor(taken);
+    expect((await put(code === "000000" ? "111111" : "000000")).status).toBe(403);
+    expect((await put(code)).status).toBe(409);
+  });
+
+  it("tells the old address when it changes", async () => {
     const first = `old-${crypto.randomUUID()}@example.org`;
     const ada = await account(first);
-    const other = await account(`taken-${crypto.randomUUID()}@example.org`);
     const { authProof } = await openVault(PASSPHRASE, ada.kdfSalt);
-
-    const taken = await api("/api/auth/me", { token: other.token }).then((r) => r.json() as Promise<{ email: string }>);
-    expect((await api("/api/account/email/code", { method: "POST", token: ada.token, body: { email: taken.email } })).status).toBe(409);
 
     const next = `new-${crypto.randomUUID()}@example.org`;
     await api("/api/account/email/code", { method: "POST", token: ada.token, body: { email: next } });

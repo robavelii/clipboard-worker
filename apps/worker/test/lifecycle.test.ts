@@ -106,8 +106,7 @@ async function approvedLink(approverToken: string) {
     body: { approverPublicKey: PUBLIC_KEY, wrappedSecret: "l1.aXY.Y3Q" },
   });
   expect(approved.status).toBe(200);
-  const { deviceId } = (await approved.json()) as { deviceId: string };
-  return { ...request, deviceId };
+  return request;
 }
 
 describe("link approvals", () => {
@@ -134,7 +133,7 @@ describe("link approvals", () => {
     expect(res.status).toBe(202);
   });
 
-  it("revokes the device an uncollected approval enrolled, once it expires", async () => {
+  it("leaves nothing of an approval that expired uncollected", async () => {
     const owner = await bootstrap("owner");
     const link = await approvedLink(owner.token);
     await env.DB.prepare("UPDATE link_requests SET expires_at = ? WHERE id = ?")
@@ -143,10 +142,8 @@ describe("link approvals", () => {
 
     await runCron();
 
-    const row = await env.DB.prepare("SELECT revoked_at FROM devices WHERE id = ?")
-      .bind(link.deviceId)
-      .first<{ revoked_at: number | null }>();
-    expect(row?.revoked_at).not.toBeNull();
+    const devices = await env.DB.prepare("SELECT id FROM devices").all<{ id: string }>();
+    expect(devices.results).toEqual([{ id: owner.deviceId }]);
     const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM link_requests").first<{ n: number }>();
     expect(left?.n).toBe(0);
   });
@@ -215,6 +212,18 @@ describe("v2 envelopes", () => {
     const notJson = btoa("not-json").replace(/=+$/, "");
     expect((await post(owner.token, `v2.${notJson}.aXY.Y3Q`)).status).toBe(400);
     expect((await post(owner.token, "v9.aXY.Y3Q")).status).toBe(400);
+  });
+
+  it("are the only kind taken: a new v1 envelope could not say when it was copied", async () => {
+    const owner = await bootstrap("owner");
+    expect((await post(owner.token, "v1.aXYtaXYtaXYtaXY.Y3Q")).status).toBe(400);
+    // One stored before v2 is still handed out.
+    await env.DB.prepare(
+      `INSERT INTO clips (id, user_id, device_id, type, envelope, content_hash, size, pinned, created_at, expires_at, key_epoch)
+       VALUES ('clip_v1', ?, ?, 'text', 'v1.aXY.Y3Q', 'h', 1, 0, ?, NULL, 0)`,
+    ).bind(owner.userId, owner.deviceId, Date.now()).run();
+    const clip = (await (await api("/api/clips/clip_v1", { token: owner.token })).json()) as Clip;
+    expect(clip.envelope).toBe("v1.aXY.Y3Q");
   });
 
   it("replace the stored envelope when a copy is bumped", async () => {

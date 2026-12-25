@@ -7,8 +7,8 @@
 # available. A standalone binary from a release needs none of this: it runs
 # `clipsync install` itself.
 #
-# Re-run it after pulling changes: it rebuilds, then restarts whatever is
-# running, so nothing is left on the old code.
+# Re-run it after pulling changes: it installs any new dependencies, rebuilds,
+# then restarts whatever is running, so nothing is left on the old code.
 #
 #   --no-tray     skip building the tray app (it takes a few minutes)
 #   --uninstall   remove everything this script installed
@@ -47,12 +47,21 @@ for arg in "$@"; do
   esac
 done
 
+# A pull can bring in code that needs a package this checkout doesn't have
+# yet. Not `npm ci`: that deletes node_modules first, so failing part way
+# (offline, say) would leave a working checkout with nothing.
+echo "checking  dependencies"
+(cd "$REPO" && npm install --silent --no-audit --no-fund)
+
 echo "building  agent"
 (cd "$REPO" && npm run --silent build -w @clipsync/agent)
 
 if [ "$IS_MAC" = 0 ] && [ "$BUILD_TRAY" = 1 ] && command -v cargo >/dev/null; then
   echo "building  tray app (a few minutes on the first run)"
-  (cd "$REPO" && npm run --silent build -w @clipsync/desktop >/dev/null)
+  # Rust alone isn't enough (it also needs WebKitGTK's headers), and the agent
+  # doesn't need the tray, so carry on without a new one.
+  (cd "$REPO" && npm run --silent build -w @clipsync/desktop >/dev/null) ||
+    echo "warning: could not build the tray app (see above); installing the agent without a new one" >&2
 fi
 
 # systemd and launchd do not read your shell profile, so a version-manager

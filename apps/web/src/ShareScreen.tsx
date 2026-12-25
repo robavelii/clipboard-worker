@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
 import { NoSealedKeyError } from "@clipsync/client/rekey";
-import { ringKeysFrom, type VaultRing } from "@clipsync/client/ring";
+import { ringKeysFrom, type LockedRing } from "@clipsync/client/ring";
 import { STALE_EPOCH_ERROR, type Credentials } from "@clipsync/protocol";
 import { cachedRing, syncRing, unlockWithPassphrase } from "./session";
 import { deletePendingShare, joinShared, loadPendingShare, type ShareSource } from "./shares";
@@ -90,11 +90,11 @@ export function ShareScreen({
   }, [source]);
 
   const save = useCallback(
-    async (ring: VaultRing) => {
+    async (ring: LockedRing) => {
       if (!shared) return;
       const api = new ApiClient("", credentials.token);
       const { userId: account, deviceId } = credentials;
-      const send = async (ring: VaultRing) => {
+      const send = async (ring: LockedRing) => {
         const keys = await ringKeysFrom(ring, credentials.kdfSalt);
         if (shared.text) {
           setState({ phase: "saving", label: "Saving…" });
@@ -117,7 +117,7 @@ export function ShareScreen({
           // Re-keyed since this device last looked: fetch its copy, once. A
           // part already sent is sent again, which the server dedupes.
           if (!(err instanceof ApiRequestError && err.code === STALE_EPOCH_ERROR)) throw err;
-          await send(await syncRing(api, credentials.deviceId, ring));
+          await send(await syncRing(api, credentials, ring));
         }
         if (pendingId !== null) await deletePendingShare(pendingId).catch(() => undefined);
         setState({ phase: "saved" });
@@ -136,23 +136,26 @@ export function ShareScreen({
     [credentials, shared, pendingId],
   );
 
+  const saveIfOpen = useCallback(async () => {
+    const ring = await cachedRing(credentials).catch(() => null);
+    if (ring) await save(ring);
+    else setState({ phase: "locked" });
+  }, [credentials, save]);
+
   useEffect(() => {
     if (!shared) return;
-    const ring = cachedRing();
-    if (ring) void save(ring);
-    else setState({ phase: "locked" });
-  }, [shared, save]);
+    void saveIfOpen();
+  }, [shared, saveIfOpen]);
 
   async function unlock(event: FormEvent) {
     event.preventDefault();
     setState({ phase: "saving", label: "Opening…" });
-    let ring: VaultRing;
+    let ring: LockedRing;
     try {
       ring = await unlockWithPassphrase(
         new ApiClient("", credentials.token),
         passphrase,
-        credentials.kdfSalt,
-        credentials.wrappedVaultKey,
+        credentials,
         true, // sharing opens a new tab each time; stay unlocked or it is unusable
       );
     } catch {
@@ -221,11 +224,7 @@ export function ShareScreen({
       {state.phase === "error" && shared && (
         <div className="row">
           <button type="button"
-            onClick={() => {
-              const ring = cachedRing();
-              if (ring) void save(ring);
-              else setState({ phase: "locked" });
-            }}
+            onClick={() => void saveIfOpen()}
           >
             Try again
           </button>

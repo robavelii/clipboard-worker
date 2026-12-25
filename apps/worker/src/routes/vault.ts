@@ -13,6 +13,7 @@
  * off the passphrase (see openVault in @clipsync/crypto) whose SHA-256 the
  * server keeps in users.auth_hash. Storing that hash gives the server no new
  * oracle: the wrapped key already tests a passphrase guess at the same cost.
+ * at-rest.ts protects both in the database (decisions §64).
  */
 
 import { Hono } from "hono";
@@ -29,17 +30,25 @@ import {
   type VaultKeyResponse,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
-import { getUserById } from "../db";
+import { passphraseLimit } from "../limits";
+import { forStorage, storedHashes } from "../at-rest";
+import { assertKdf, getUserById, KEY_VOUCHER_PATTERN, WRAPPED_KEY_PATTERN } from "../db";
 import { sha256 } from "../ids";
 
 /**
- * `k1.<iv>.<ciphertext>` and `d1.<pub>.<iv>.<ciphertext>` -- a generous
+ * `k2.<iv>.<ciphertext>` (or `k1.`) and `d2.<pub>.<iv>.<ciphertext>` -- a generous
  * ceiling; the real ones are about 90 and 180 characters.
  */
 const MAX_WRAPPED_LENGTH = 512;
 
 /** One per device. Far above anyone's device count; bounds the batch. */
 const MAX_SEALED_KEYS = 64;
+
+/**
+ * How many re-keys' copies a device can catch up on. One that missed more is
+ * enrolled again, like one that was left out.
+ */
+const KEPT_EPOCHS = 16;
 
 /** SHA-256, base64url: 43 characters. */
 const AUTH_HASH = /^[A-Za-z0-9_-]{43}$/;
@@ -58,28 +67,58 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
   .use("*", requireDevice)
 
   .get("/key", async (c) => {
-    const user = await getUserById(c.env.DB, c.var.device.userId);
+    const user = await getUserById(c.env, c.var.device.userId);
     if (!user) throw new HTTPException(500, { message: "account missing" });
     return c.json<VaultKeyResponse>({
       kdfSalt: user.kdf_salt,
+      kdf: user.kdf,
       wrappedVaultKey: user.wrapped_vault_key,
       keyEpoch: user.key_epoch,
     });
   })
 
-  /** This device's sealed copy of the current vault key, if a re-key made one. */
+  /**
+   * This device's sealed copy of the current vault key, if a re-key made one,
+   * and those of the re-keys before it: a "d2." copy opens only with the key
+   * it replaced, so a device that missed some takes them in turn.
+   */
   .get("/sealed", async (c) => {
-    const row = await c.env.DB.prepare(
-      `SELECT u.key_epoch AS epoch, s.sealed AS sealed
+    const { results } = await c.env.DB.prepare(
+      `SELECT u.key_epoch AS current, s.epoch AS epoch, s.sealed AS sealed
          FROM users u
          LEFT JOIN sealed_vault_keys s
-           ON s.device_id = ? AND s.epoch = u.key_epoch
-        WHERE u.id = ?`,
+           ON s.device_id = ? AND s.epoch <= u.key_epoch
+        WHERE u.id = ?
+        ORDER BY s.epoch`,
     )
       .bind(c.var.device.deviceId, c.var.device.userId)
-      .first<{ epoch: number; sealed: string | null }>();
-    if (!row) throw new HTTPException(500, { message: "account missing" });
-    return c.json<SealedVaultKeyResponse>({ epoch: row.epoch, sealed: row.sealed });
+      .all<{ current: number; epoch: number | null; sealed: string | null }>();
+    if (!results[0]) throw new HTTPException(500, { message: "account missing" });
+    const epoch = results[0].current;
+    const copies = results.flatMap((row) =>
+      row.epoch !== null && row.sealed !== null ? [{ epoch: row.epoch, sealed: row.sealed }] : [],
+    );
+    return c.json<SealedVaultKeyResponse>({
+      epoch,
+      sealed: copies.find((copy) => copy.epoch === epoch)?.sealed ?? null,
+      earlier: copies.filter((copy) => copy.epoch < epoch),
+    });
+  })
+
+  /**
+   * A browser has stored the keys in its sealed copies, up to this epoch, and
+   * wants none left for a script in its page to open (decisions §20). A re-key
+   * since then has made a newer copy, which stays.
+   */
+  .delete("/sealed", async (c) => {
+    const through = c.req.query("through") ?? "";
+    if (!/^\d{1,9}$/.test(through)) {
+      throw new HTTPException(400, { message: "through must be the epoch of the newest key you hold" });
+    }
+    await c.env.DB.prepare("DELETE FROM sealed_vault_keys WHERE device_id = ? AND epoch <= ?")
+      .bind(c.var.device.deviceId, Number(through))
+      .run();
+    return c.json({ ok: true });
   })
 
   /**
@@ -91,7 +130,7 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
    * the proof, and every other statement guarded on the bump having happened.
    * So a wrong proof or a lost race writes nothing at all.
    */
-  .post("/rotate", async (c) => {
+  .post("/rotate", passphraseLimit, async (c) => {
     const body = await c.req
       .json<Partial<RotateVaultRequest>>()
       .catch(() => ({}) as Partial<RotateVaultRequest>);
@@ -109,10 +148,10 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const wrapped = body.wrappedVaultKey;
     if (
       typeof wrapped !== "string" ||
-      !wrapped.startsWith("k1.") ||
+      !WRAPPED_KEY_PATTERN.test(wrapped) ||
       wrapped.length > MAX_WRAPPED_LENGTH
     ) {
-      throw new HTTPException(400, { message: "wrappedVaultKey must be a k1 envelope" });
+      throw new HTTPException(400, { message: "wrappedVaultKey must be a k1 or k2 envelope" });
     }
     const sealedKeys = Array.isArray(body.sealedKeys) ? body.sealedKeys : null;
     if (!sealedKeys || sealedKeys.length > MAX_SEALED_KEYS) {
@@ -141,6 +180,20 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       }
     }
 
+    const recoveryVoucher = body.recoveryVoucher ?? null;
+    if (recoveryVoucher !== null && (typeof recoveryVoucher !== "string" || !KEY_VOUCHER_PATTERN.test(recoveryVoucher))) {
+      throw new HTTPException(400, { message: "recoveryVoucher must be an m1 voucher" });
+    }
+
+    // Devices refuse a "d1." copy (decisions §60), so a client that still
+    // makes them would cut every other device off.
+    if (sealedKeys.some((entry) => typeof entry?.sealed === "string" && entry.sealed.startsWith("d1."))) {
+      throw new HTTPException(400, {
+        message: "this client is too old to re-key, and nothing was changed -- update this client, or re-key from the web app",
+      });
+    }
+
+    const vouchers: Record<string, string> = {};
     const sealedFor = new Set<string>();
     for (const entry of sealedKeys) {
       if (
@@ -149,16 +202,23 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         !activeIds.has(entry.deviceId) ||
         sealedFor.has(entry.deviceId) ||
         typeof entry.sealed !== "string" ||
-        !entry.sealed.startsWith("d1.") ||
+        !entry.sealed.startsWith("d2.") ||
         entry.sealed.length > MAX_WRAPPED_LENGTH
       ) {
         throw new HTTPException(400, {
-          message: "each sealed key must be a d1 envelope for a distinct active device",
+          message: "each sealed key must be a d2 envelope for a distinct active device",
         });
       }
       sealedFor.add(entry.deviceId);
+      if (entry.voucher === undefined) continue;
+      if (typeof entry.voucher !== "string" || !KEY_VOUCHER_PATTERN.test(entry.voucher)) {
+        throw new HTTPException(400, { message: "each voucher must be an m1 voucher" });
+      }
+      vouchers[entry.deviceId] = entry.voucher;
     }
 
+    const store = await forStorage(c.env, userId, wrapped, authHash);
+    const proven = await storedHashes(c.env, userId, await sha256(body.authProof));
     const toEpoch = fromEpoch + 1;
     const now = Date.now();
     const bumped = "(SELECT key_epoch FROM users WHERE id = ?) = ?";
@@ -167,8 +227,8 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       results = await c.env.DB.batch([
         c.env.DB.prepare(
           `UPDATE users SET key_epoch = ?, wrapped_vault_key = ?, auth_hash = ?
-            WHERE id = ? AND key_epoch = ? AND auth_hash = ?`,
-        ).bind(toEpoch, wrapped, authHash, userId, fromEpoch, await sha256(body.authProof)),
+            WHERE id = ? AND key_epoch = ? AND auth_hash IN (?, ?)`,
+        ).bind(toEpoch, store.wrapped, store.authHash, userId, fromEpoch, ...proven),
         ...sealedKeys.map((entry) =>
           c.env.DB.prepare(
             `INSERT INTO sealed_vault_keys (device_id, epoch, sealed, created_at)
@@ -178,17 +238,23 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         ...(hasRecovery
           ? [
               c.env.DB.prepare(
-                `UPDATE users SET recovery_sealed = ?, recovery_epoch = ?
+                `UPDATE users SET recovery_sealed = ?, recovery_epoch = ?, recovery_voucher = ?
                   WHERE id = ? AND recovery_public_key IS NOT NULL AND ${bumped}`,
-              ).bind(recoverySealed, toEpoch, userId, userId, toEpoch),
+              ).bind(recoverySealed, toEpoch, recoveryVoucher, userId, userId, toEpoch),
             ]
           : []),
-        // Copies for retired epochs are dead weight once the bump lands.
+        // Vouchers are per epoch, so the old ones go: each device has the
+        // re-key's, or none until it publishes its own (decisions §56).
+        c.env.DB.prepare(
+          `UPDATE devices SET key_voucher = (SELECT value FROM json_each(?) WHERE key = devices.id)
+            WHERE user_id = ? AND ${bumped}`,
+        ).bind(JSON.stringify(vouchers), userId, userId, toEpoch),
+        // A device that is offline may still need the last few.
         c.env.DB.prepare(
           `DELETE FROM sealed_vault_keys
-            WHERE epoch < ? AND device_id IN (SELECT id FROM devices WHERE user_id = ?)
+            WHERE epoch <= ? AND device_id IN (SELECT id FROM devices WHERE user_id = ?)
               AND ${bumped}`,
-        ).bind(toEpoch, userId, userId, toEpoch),
+        ).bind(toEpoch - KEPT_EPOCHS, userId, userId, toEpoch),
       ]);
     } catch {
       // A concurrent re-key to the same epoch collides on the primary key and
@@ -197,7 +263,7 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     }
 
     if (!results[0]?.meta.changes) {
-      const user = await getUserById(c.env.DB, c.var.device.userId);
+      const user = await getUserById(c.env, c.var.device.userId);
       if (user && user.key_epoch !== fromEpoch) {
         return c.json<ApiError>(
           {
@@ -242,7 +308,7 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
    * passphrase's proof. Both are single conditional UPDATEs, so a wrong proof
    * and a lost race look the same: nothing written.
    */
-  .put("/key", async (c) => {
+  .put("/key", passphraseLimit, async (c) => {
     const body = await c.req
       .json<Partial<PutVaultKeyRequest>>()
       .catch(() => ({}) as Partial<PutVaultKeyRequest>);
@@ -250,21 +316,23 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const wrapped = body.wrappedVaultKey;
     if (
       typeof wrapped !== "string" ||
-      !wrapped.startsWith("k1.") ||
+      !WRAPPED_KEY_PATTERN.test(wrapped) ||
       wrapped.length > MAX_WRAPPED_LENGTH
     ) {
       throw new HTTPException(400, {
-        message: "wrappedVaultKey must be a k1 envelope",
+        message: "wrappedVaultKey must be a k1 or k2 envelope",
       });
     }
     const authHash = assertAuthHash(body.authHash);
+    const kdf = assertKdf(body.kdf);
     const userId = c.var.device.userId;
 
+    const store = await forStorage(c.env, userId, wrapped, authHash);
     const first = await c.env.DB.prepare(
-      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?
+      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?, kdf = ?
         WHERE id = ? AND wrapped_vault_key IS NULL`,
     )
-      .bind(wrapped, authHash, userId)
+      .bind(store.wrapped, store.authHash, kdf, userId)
       .run();
     if (first.meta.changes) return c.json({ ok: true });
 
@@ -279,13 +347,13 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       throw new HTTPException(400, { message: "keyEpoch must be an integer" });
     }
     const rotated = await c.env.DB.prepare(
-      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?
-        WHERE id = ? AND auth_hash = ? AND (?5 IS NULL OR key_epoch = ?5)`,
+      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?, kdf = ?
+        WHERE id = ? AND auth_hash IN (?, ?) AND (?7 IS NULL OR key_epoch = ?7)`,
     )
-      .bind(wrapped, authHash, userId, await sha256(body.authProof), epoch ?? null)
+      .bind(store.wrapped, store.authHash, kdf, userId, ...(await storedHashes(c.env, userId, await sha256(body.authProof))), epoch ?? null)
       .run();
     if (!rotated.meta.changes) {
-      const user = await getUserById(c.env.DB, c.var.device.userId);
+      const user = await getUserById(c.env, c.var.device.userId);
       if (epoch !== undefined && user && user.key_epoch !== epoch) {
         return c.json<ApiError>(
           {
@@ -312,18 +380,19 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
    * different hash already registered is how the owner learns someone beat
    * them to it.
    */
-  .post("/auth", async (c) => {
+  .post("/auth", passphraseLimit, async (c) => {
     const body = await c.req
       .json<Partial<ClaimVaultAuthRequest>>()
       .catch(() => ({}) as Partial<ClaimVaultAuthRequest>);
     const authHash = assertAuthHash(body.authHash);
     const userId = c.var.device.userId;
 
+    const hashes = await storedHashes(c.env, userId, authHash);
     const claimed = await c.env.DB.prepare(
       `UPDATE users SET auth_hash = ?
         WHERE id = ? AND auth_hash IS NULL AND wrapped_vault_key IS NOT NULL`,
     )
-      .bind(authHash, userId)
+      .bind(hashes[0], userId)
       .run();
     if (claimed.meta.changes) {
       return c.json<ClaimVaultAuthResponse>({ claimed: true });
@@ -335,7 +404,7 @@ export const vaultRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       .bind(userId)
       .first<{ auth_hash: string | null; wrapped_vault_key: string | null }>();
 
-    if (row?.auth_hash === authHash) {
+    if (row?.auth_hash && hashes.includes(row.auth_hash)) {
       return c.json<ClaimVaultAuthResponse>({ claimed: false });
     }
     throw new HTTPException(409, {

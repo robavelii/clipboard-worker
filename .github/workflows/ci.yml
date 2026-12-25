@@ -29,8 +29,8 @@ jobs:
     name: Typecheck and unit tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -44,10 +44,10 @@ jobs:
     name: End-to-end against a local Worker
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Node 24: this job builds the standalone binary, which carries the
       # Node it was built with, as the release builds do (decisions §42).
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -103,8 +103,8 @@ jobs:
     name: End-to-end against the Node server
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -112,7 +112,7 @@ jobs:
       - run: npm run build:server
       - name: Start the server
         run: |
-          CLIPSYNC_ADMIN_SECRET=local-dev-admin-secret \
+          CLIPSYNC_ADMIN_SECRET=local-dev-admin-secret CLIPSYNC_AT_REST_KEY="$(openssl rand -base64 32)" \
             nohup node apps/server/dist/clipsync-server.mjs --data "$RUNNER_TEMP/clipsync-data" > server.log 2>&1 &
       - name: Wait for it to answer
         run: |
@@ -137,8 +137,8 @@ jobs:
     name: End-to-end against the Docker image
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -172,28 +172,37 @@ jobs:
     environment:
       name: production
       url: https://clip.rfh.et
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    # The token is given to the steps that use it, never to npm's install
+    # scripts or the build.
     steps:
       - name: Check for credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::error::Set the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID repository secrets to deploy from CI (README, Deploy)."
             exit 1
           fi
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run build
       # Before the deploy: migrations only ever add, so the Worker that is
       # still live keeps working against the new schema until it is replaced.
       - name: Apply database migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npm run db:migrate
-      - name: Build and deploy the Worker
-        run: npm run deploy
+      - name: Deploy the Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npm run deploy -w @clipsync/worker
       # A zone's bot protection may answer GitHub's runners with a challenge
       # instead of the Worker. That proves the edge is up but not the
       # Worker, so it passes with a warning; anything else is printed.
@@ -217,7 +226,7 @@ jobs:
   # build e2e-node checked, installed by clipsync-deploy, which rolls back if
   # it does not answer. Beside the Worker's deploy, not before it: staging
   # runs a different target, so neither should hold the other up.
-  # The key may only upload a file and run clipsync-deploy. The secrets are
+  # The key can only send a build to clipsync-deploy. The secrets are
   # given to the steps that use them, never to npm's install scripts.
   deploy-staging:
     name: Deploy to staging
@@ -238,8 +247,8 @@ jobs:
             echo "::error::Set the STAGING_SSH_KEY, STAGING_HOST and STAGING_KNOWN_HOSTS repository secrets to deploy to staging (README, Staging)."
             exit 1
           fi
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -258,8 +267,10 @@ jobs:
           printf '%s\n' "$STAGING_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
           set -- -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts"
-          scp "$@" "$RUNNER_TEMP/clipsync-server.tgz" "clipsync-deploy@$STAGING_HOST:release.tgz"
-          ssh "$@" "clipsync-deploy@$STAGING_HOST" 'sudo /usr/local/sbin/clipsync-deploy "$HOME/release.tgz"'
+          # The key runs this command whatever is asked for (setup.sh's
+          # DEPLOY_COMMAND). It is spelled out for a server set up before that.
+          ssh "$@" "clipsync-deploy@$STAGING_HOST" \
+            'cat > release.tgz && sudo /usr/local/sbin/clipsync-deploy "$HOME/release.tgz"' < "$RUNNER_TEMP/clipsync-server.tgz"
           rm -f "$key"
       - name: Check it answers
         run: |

@@ -114,15 +114,18 @@ export async function usage(env: Env, account: Account, now = Date.now()) {
  * Delete blobs: their objects in R2 (free, and never refused), then their
  * rows. Objects first, so a failure leaves a row pointing at nothing rather
  * than an object nothing points at.
+ *
+ * The ids travel as one JSON value: D1 binds at most 100 to a query, and a
+ * purge or a deleted account can name far more.
  */
 export async function deleteBlobs(env: Env, ids: string[]): Promise<void> {
   const unique = [...new Set(ids.filter(Boolean))];
   if (!unique.length) return;
-  const placeholders = unique.map(() => "?").join(",");
+  const list = JSON.stringify(unique);
   const { results } = await env.DB.prepare(
-    `SELECT id, chunks FROM blobs WHERE id IN (${placeholders})`,
+    "SELECT id, chunks FROM blobs WHERE id IN (SELECT value FROM json_each(?))",
   )
-    .bind(...unique)
+    .bind(list)
     .all<{ id: string; chunks: number }>();
   const keys = results.flatMap((b) =>
     Array.from({ length: b.chunks }, (_, i) => chunkKey(b.id, i)),
@@ -130,8 +133,8 @@ export async function deleteBlobs(env: Env, ids: string[]): Promise<void> {
   for (let i = 0; i < keys.length; i += 1000) {
     await env.BLOBS.delete(keys.slice(i, i + 1000));
   }
-  await env.DB.prepare(`DELETE FROM blobs WHERE id IN (${placeholders})`)
-    .bind(...unique)
+  await env.DB.prepare("DELETE FROM blobs WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(list)
     .run();
 }
 
@@ -144,6 +147,25 @@ function deletedEvent(clipId: string, now: number): SyncEvent {
     type: "clip.deleted",
     clipId,
   };
+}
+
+/**
+ * Delete these of an account's clips to make room, with the files they hold,
+ * and tell its devices. One pinned in the meantime stays.
+ */
+export async function evictClips(env: Env, userId: string, ids: string[], now: number): Promise<void> {
+  const { results: gone } = await env.DB.prepare(
+    `DELETE FROM clips WHERE user_id = ? AND pinned = 0 AND id IN (SELECT value FROM json_each(?))
+      RETURNING id, blob_id`,
+  )
+    .bind(userId, JSON.stringify(ids))
+    .all<{ id: string; blob_id: string | null }>();
+  await deleteBlobs(env, gone.flatMap((clip) => clip.blob_id ?? []));
+  try {
+    await env.SYNC.getByName(userId).broadcastAll(gone.map((clip) => deletedEvent(clip.id, now)));
+  } catch (error) {
+    console.error({ msg: "eviction fanout failed", error });
+  }
 }
 
 /**
@@ -182,23 +204,15 @@ export async function reserveBlob(
     // Oldest first: the files least likely to still be wanted. Only the
     // uploader's: one account's upload must never cost another its files.
     const { results: victims } = await env.DB.prepare(
-      `SELECT c.id, c.blob_id FROM clips c
+      `SELECT c.id FROM clips c
         WHERE c.user_id = ? AND c.blob_id IS NOT NULL AND c.pinned = 0
         ORDER BY c.created_at ASC LIMIT 10`,
     )
       .bind(userId)
-      .all<{ id: string; blob_id: string }>();
+      .all<{ id: string }>();
     if (!victims.length) return false;
 
-    await env.DB.batch(
-      victims.map((v) => env.DB.prepare("DELETE FROM clips WHERE id = ? AND user_id = ?").bind(v.id, userId)),
-    );
-    await deleteBlobs(env, victims.map((v) => v.blob_id));
-    try {
-      await env.SYNC.getByName(userId).broadcastAll(victims.map((v) => deletedEvent(v.id, now)));
-    } catch (error) {
-      console.error({ msg: "eviction fanout failed", error });
-    }
+    await evictClips(env, userId, victims.map((v) => v.id), now);
     console.log({ msg: "evicted files to make room", clips: victims.length });
   }
   return false;

@@ -25,6 +25,7 @@ import { signinRoutes, signupRoutes } from "./routes/signup";
 import { syncRoutes } from "./routes/sync";
 import { vaultRoutes } from "./routes/vault";
 
+export { protectStored } from "./at-rest";
 export { purgeExpired } from "./purge";
 export { mailerFor } from "./mail";
 

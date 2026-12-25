@@ -13,6 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import { clockWarning } from "@clipsync/client/clock";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
 import type { Platform, SyncEvent } from "@clipsync/protocol";
 import {
@@ -73,6 +74,27 @@ async function saveTray(tray: TrayConfig): Promise<void> {
   await invoke("save_tray_config", { json: JSON.stringify(tray, null, 2) });
 }
 
+async function loadTray(): Promise<TrayConfig | null> {
+  const saved = await invoke<string | null>("load_tray_config");
+  return saved ? (JSON.parse(saved) as TrayConfig) : null;
+}
+
+/**
+ * Save `change` over what tray.json holds now, not over the copy read at
+ * startup: a shortcut set there since is kept. A file that is gone or another
+ * device's (after `clipsync logout`) is left alone.
+ */
+async function updateTray(tray: TrayConfig, change: Partial<TrayConfig>): Promise<TrayConfig> {
+  const saved = await loadTray().catch((err: unknown) => {
+    if (err instanceof SyntaxError) return tray;
+    throw err;
+  });
+  if (saved?.deviceId !== tray.deviceId) return { ...tray, ...change };
+  const next = { ...saved, ...change };
+  await saveTray(next);
+  return next;
+}
+
 function currentPlatform(): Platform {
   const ua = navigator.userAgent;
   if (/Mac OS X/.test(ua)) return "macos";
@@ -113,8 +135,7 @@ async function enrolTray(agent: AgentConfig): Promise<TrayConfig> {
 
 /** The panel's credentials, enrolling first if it has none for this Worker. */
 async function trayConfigFor(agent: AgentConfig): Promise<TrayConfig> {
-  const saved = await invoke<string | null>("load_tray_config");
-  const tray = saved ? (JSON.parse(saved) as TrayConfig) : null;
+  const tray = await loadTray();
   // A tray enrolled against another Worker (after `clipsync login --url`
   // elsewhere) holds a token this one has never heard of.
   if (tray && tray.baseUrl === agent.baseUrl) return tray;
@@ -155,8 +176,7 @@ async function trayKeypair(tray: TrayConfig): Promise<{ tray: TrayConfig; keypai
     return { tray, keypair: await importDeviceKeypair(tray.deviceKey) };
   }
   const keypair = await generateDeviceKeypair(true);
-  const next = { ...tray, deviceKey: await exportDeviceKeypair(keypair) };
-  await saveTray(next);
+  const next = await updateTray(tray, { deviceKey: await exportDeviceKeypair(keypair) });
   return { tray: next, keypair };
 }
 
@@ -169,11 +189,13 @@ async function refreshTrayRing(
   tray: TrayConfig,
   keypair: DeviceKeypair,
   ring: VaultRing,
+  account: string,
 ): Promise<{ tray: TrayConfig; ring: VaultRing }> {
-  const next = await refreshVaultRing(api, keypair, tray.deviceId, ring);
+  const next = await refreshVaultRing(api, keypair, tray.deviceId, ring, account);
   if (next === ring) return { tray, ring };
-  const saved = { ...tray, vaultKeys: { ...tray.vaultKeys, [String(next.current)]: next.keys[String(next.current)]! } };
-  await saveTray(saved);
+  const saved = await updateTray(tray, {
+    vaultKeys: { ...tray.vaultKeys, [String(next.current)]: next.keys[String(next.current)]! },
+  });
   return { tray: saved, ring: next };
 }
 
@@ -239,9 +261,9 @@ export function App() {
 
         const ensured = await trayKeypair(tray);
         tray = ensured.tray;
-        await registerDeviceKey(api, ensured.keypair.publicKey);
+        await registerDeviceKey(api, ensured.keypair.publicKey, { account: config.userId, deviceId: tray.deviceId, ring });
         try {
-          ({ tray, ring } = await refreshTrayRing(api, tray, ensured.keypair, ring));
+          ({ tray, ring } = await refreshTrayRing(api, tray, ensured.keypair, ring, config.userId));
         } catch (err) {
           if (err instanceof NoSealedKeyError) throw new Error(strandedMessage());
           throw err;
@@ -311,7 +333,7 @@ function Keyed({
   const refresh = useCallback((): Promise<void> => {
     refreshing.current ??= (async () => {
       try {
-        const next = await refreshTrayRing(boot.api, held.current.tray, boot.keypair, held.current.ring);
+        const next = await refreshTrayRing(boot.api, held.current.tray, boot.keypair, held.current.ring, boot.account);
         if (next.ring !== held.current.ring) {
           held.current = next;
           setRing(next.ring);
@@ -370,7 +392,8 @@ function Panel({
     },
     [applyEvent, keys, onRefreshRing],
   );
-  const { status } = useSync(api, onEvent);
+  const { status, clockOffsetMs } = useSync(api, onEvent);
+  const wrongClock = clockWarning(clockOffsetMs);
 
   // Live events keep the list current while the socket is up. Refetch on
   // open and on reconnect as well, to cover whatever arrived while the
@@ -464,6 +487,7 @@ function Panel({
       {status === "revoked" && (
         <p className="error">{revokedMessage(tray.deviceName)}</p>
       )}
+      {wrongClock && <p className="error">{wrongClock}</p>}
 
       <input
         className="search"

@@ -6,7 +6,8 @@ description: Make an account, sync your first computer, then add your phone. Abo
 # Quick start
 
 These steps use the hosted server at `https://clip.rfh.et`. On your own
-server, use its address instead; [Self-hosting](self-host.md) covers setting one up.
+server, use its address instead, and its `/install.sh` or `/install.ps1` in place
+of the installers on GitHub; [Self-hosting](self-host.md) covers setting one up.
 
 ## 1. Make an account
 
@@ -16,7 +17,8 @@ passphrase.
 
 > [!IMPORTANT]
 > The passphrase is the only key to your history, and nothing on the server
-> can recover it. Choose one you will remember: a few unrelated words work well.
+> can recover it. Use the six words suggested, or your own if they are as hard to
+> guess, and save them in a password manager or on paper.
 
 Next you are shown a **recovery key** (`CSR1-…`). Write it down or keep it in
 a password manager. If you ever forget the passphrase, it is the way back in.
@@ -29,16 +31,18 @@ The browser you signed up in is now your first device.
 On the computer, run the installer for its system:
 
 ```bash
-curl -fsSL https://clip.rfh.et/install.sh | sh        # Linux, macOS
+# Linux, macOS
+curl -fsSL https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.sh | sh
 ```
 
 ```powershell
-irm https://clip.rfh.et/install.ps1 | iex             # Windows, in PowerShell
+# Windows, in PowerShell
+irm https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.ps1 | iex
 ```
 
 It downloads the `clipsync` agent, checks it against the release's checksums,
-and prints a QR code, a link and a six-digit code. In the web app you already
-have open, open that link (or scan the QR), check the six digits match, and
+and prints a QR code, a link and a twelve-digit code. In the web app you already
+have open, open that link (or scan the QR), check the code matches, and
 choose **Approve**.
 
 The agent then starts in the background and at every login. Copy something

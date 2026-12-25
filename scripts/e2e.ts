@@ -13,7 +13,7 @@
 
 import { ApiClient, ApiRequestError } from "@clipsync/client";
 import { changePassphrase, unlockVault } from "@clipsync/client/vault";
-import { deleteAccountWithPassphrase } from "@clipsync/client/account";
+import { deleteAccountWithPassphrase, revokeWithPassphrase, signIn } from "@clipsync/client/account";
 import { recoverAccount, setUpRecovery } from "@clipsync/client/recovery";
 import { claimInvite, createInvite, parseInviteUrl } from "@clipsync/client/invite";
 import { inviteProof } from "@clipsync/crypto";
@@ -24,9 +24,9 @@ import {
   parseLinkUrl,
 } from "@clipsync/client/link";
 import { createLinkKeypair } from "@clipsync/crypto";
-import { encryptText, decryptText, dedupeHash, vaultKeysFrom } from "@clipsync/crypto";
-import { authHashOf, generateRecoveryKey, openVault, wrapVaultKey } from "@clipsync/crypto";
-import { generateDeviceKeypair, openVaultKeyForDevice } from "@clipsync/crypto";
+import { dedupeHash, openClip, sealClip, vaultKeysFrom, type VaultKeys } from "@clipsync/crypto";
+import { ARGON2ID, authHashOf, generateRecoveryKey, openVault, wrapVaultKey } from "@clipsync/crypto";
+import { generateDeviceKeypair, openVaultKeyForDevice, verifyKeyVoucher } from "@clipsync/crypto";
 import {
   reencryptHistory,
   refreshVaultRing,
@@ -52,6 +52,21 @@ import {
 } from "@clipsync/protocol";
 
 const BASE = process.env.CLIPSYNC_URL ?? "http://127.0.0.1:8787";
+
+/**
+ * This run tries the passphrase more often than the ten times a minute an
+ * account may from one address (decisions §62). A server on this machine
+ * doesn't count that; one in a container sees an ordinary address and does,
+ * so the refused request is sent again a minute later.
+ */
+const send = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const res = await send(input, init);
+  if (res.status !== 429 || !(await res.clone().text()).includes("tries with the passphrase")) return res;
+  console.log("  ....  passphrase tries used up; going on in a minute");
+  await new Promise((r) => setTimeout(r, 61_000));
+  return send(input, init);
+};
 const ADMIN = process.env.CLIPSYNC_ADMIN_SECRET ?? "local-dev-admin-secret";
 const PASS = "correct horse battery staple";
 
@@ -68,6 +83,17 @@ let pass = 0, fail = 0;
 function check(name: string, ok: boolean, detail = "") {
   if (ok) { pass++; console.log(`  PASS  ${name}`); }
   else { fail++; console.log(`  FAIL  ${name} ${detail}`); }
+}
+
+/** `text` as the device in `who` seals it: a v2 envelope naming it and now. */
+function sealFor(who: { userId: string; deviceId: string }, keys: VaultKeys, text: string): Promise<string> {
+  const header = { device: who.deviceId, copiedAt: Date.now(), type: "text" } as const;
+  return sealClip(keys, who.userId, header, new TextEncoder().encode(text));
+}
+
+/** What an envelope in `account` says. Throws if `keys` don't open it. */
+async function openText(account: string, keys: VaultKeys, envelope: string): Promise<string> {
+  return new TextDecoder().decode((await openClip(keys, account, envelope)).payload);
 }
 
 async function expectStatus(name: string, fn: () => Promise<unknown>, status: number) {
@@ -97,23 +123,23 @@ await expectStatus("bad token is rejected", () => new ApiClient(BASE, "garbage")
 
 console.log("\n--- vault ---");
 const unlocked = await unlockVault(
-  pcApi, PASS, pc.kdfSalt, pc.wrappedVaultKey, pc.createdAccount ?? false,
+  pcApi, PASS, pc, pc.createdAccount ?? false,
 );
 const vaultKey = unlocked.vaultKey;
 check("vault key is available after bootstrap", Boolean(vaultKey));
 
 const storedVault = await pcApi.vaultKey();
 check("server stores only the wrapped vault key",
-  Boolean(storedVault.wrappedVaultKey?.startsWith("k1.")) &&
+  Boolean(storedVault.wrappedVaultKey?.startsWith("k2.")) &&
   !storedVault.wrappedVaultKey!.includes(vaultKey),
   "raw vault key leaked to the server!");
 
-const reopened = await unlockVault(pcApi, PASS, pc.kdfSalt, storedVault.wrappedVaultKey);
+const reopened = await unlockVault(pcApi, PASS, { ...pc, ...storedVault });
 check("the same passphrase reopens the same vault key", reopened.vaultKey === vaultKey);
 
 let wrongRejected = false;
 try {
-  await unlockVault(pcApi, "definitely the wrong one", pc.kdfSalt, storedVault.wrappedVaultKey);
+  await unlockVault(pcApi, "definitely the wrong one", { ...pc, ...storedVault });
 } catch { wrongRejected = true; }
 check("a wrong passphrase cannot unwrap the vault key", wrongRejected);
 
@@ -121,7 +147,7 @@ console.log("\n--- clips ---");
 const keys = await vaultKeysFrom(vaultKey, pc.kdfSalt);
 const TEXT = `docker compose up -d # ${RUN}`;
 const created = await pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: await encryptText(keys, TEXT),
+  type: "text", envelope: await sealFor(pc, keys, TEXT),
   contentHash: await dedupeHash(keys, TEXT), size: Buffer.byteLength(TEXT),
 });
 check("clip created", !created.deduped && created.id.startsWith("clip_"));
@@ -132,17 +158,17 @@ check("stored payload is ciphertext",
   !JSON.stringify(listed.clips[0]).includes(TEXT),
   "plaintext leaked into the API response!");
 check("clip decrypts to the original",
-  (await decryptText(keys, listed.clips[0]!.envelope)) === TEXT);
+  (await openText(pc.userId, keys, listed.clips[0]!.envelope)) === TEXT);
 
 const again = await pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: await encryptText(keys, TEXT),
+  type: "text", envelope: await sealFor(pc, keys, TEXT),
   contentHash: await dedupeHash(keys, TEXT), size: Buffer.byteLength(TEXT),
 });
 check("repeat of newest clip is deduped", again.deduped && again.id === created.id);
 
 const other = `git reset --soft HEAD~1 # ${RUN}`;
 const otherClip = await pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: await encryptText(keys, other),
+  type: "text", envelope: await sealFor(pc, keys, other),
   contentHash: await dedupeHash(keys, other), size: Buffer.byteLength(other),
 });
 check("different content is not deduped", !otherClip.deduped);
@@ -150,7 +176,7 @@ check("different content is not deduped", !otherClip.deduped);
 /** Re-send existing plaintext, as `clipsync copy` effectively does. */
 async function recopy(text: string) {
   return pcApi.createClip({ keyEpoch: EPOCH,
-    type: "text", envelope: await encryptText(keys, text),
+    type: "text", envelope: await sealFor(pc, keys, text),
     contentHash: await dedupeHash(keys, text), size: Buffer.byteLength(text),
   });
 }
@@ -196,7 +222,7 @@ await pcApi.pinClip(otherClip.id, false);
 await recopy(TEXT);
 
 await expectStatus("oversized envelope is refused", () => pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: "v1.aaaa." + "A".repeat(MAX_ENVELOPE_BYTES),
+  type: "text", envelope: "v2.aaaa." + "A".repeat(MAX_ENVELOPE_BYTES),
   contentHash: "x", size: 1,
 }), 413);
 
@@ -217,13 +243,13 @@ const laptopApi = new ApiClient(BASE, laptop.token);
 // from the passphrase. On an account with a random vault key those are not
 // the same thing, which is the whole point of the indirection.
 const laptopVault = await unlockVault(
-  laptopApi, PASS, laptop.kdfSalt, laptop.wrappedVaultKey,
+  laptopApi, PASS, laptop,
 );
 check("paired device unwraps the same vault key", laptopVault.vaultKey === vaultKey);
 const laptopKeys = await vaultKeysFrom(laptopVault.vaultKey, laptop.kdfSalt);
 const fromLaptop = await laptopApi.listClips(50);
 check("paired device decrypts existing history",
-  (await decryptText(laptopKeys,
+  (await openText(pc.userId, laptopKeys,
     fromLaptop.clips.find((c) => c.id === created.id)!.envelope)) === TEXT);
 
 /** Polls until `predicate` holds, rather than sleeping a fixed interval. */
@@ -250,7 +276,7 @@ check("server sends a ready frame", received[0]?.type === "ready");
 
 const SYNCED = `npm install hono # ${RUN}`;
 await pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: await encryptText(keys, SYNCED),
+  type: "text", envelope: await sealFor(pc, keys, SYNCED),
   contentHash: await dedupeHash(keys, SYNCED), size: Buffer.byteLength(SYNCED),
 });
 await waitFor(() =>
@@ -261,7 +287,7 @@ const pushed = received.find(
 check("laptop receives the clip pushed by the pc", Boolean(pushed));
 if (pushed && (pushed.type === "clip.created" || pushed.type === "clip.bumped")) {
   check("pushed clip decrypts on the laptop",
-    (await decryptText(laptopKeys, pushed.clip.envelope)) === SYNCED);
+    (await openText(pc.userId, laptopKeys, pushed.clip.envelope)) === SYNCED);
   check("event names the originating device", pushed.origin === pc.deviceId);
 }
 
@@ -285,7 +311,7 @@ console.log("\n--- device linking (QR handshake) ---");
 const pending = await beginLink(BASE, "linked-laptop", "linux");
 check("link url carries the public key out of band",
   parseLinkUrl(pending.url)?.publicKey === pending.keypair.publicKey);
-check("fingerprint is human-checkable", /^\d{3}-\d{3}$/.test(pending.fingerprint));
+check("fingerprint is human-checkable", /^\d{4}-\d{4}-\d{4}$/.test(pending.fingerprint));
 
 const parsed = parseLinkUrl(pending.url)!;
 
@@ -293,13 +319,13 @@ const parsed = parseLinkUrl(pending.url)!;
 const impostor = await createLinkKeypair();
 let refused = false;
 try {
-  await approveLink(BASE, pc.token, parsed.linkId, impostor.publicKey, vaultKey);
+  await approveLink(BASE, pc.token, { ...parsed, publicKey: impostor.publicKey }, vaultKey);
 } catch {
   refused = true;
 }
 check("approver refuses a key that does not match the scanned one", refused);
 
-const approvalDone = approveLink(BASE, pc.token, parsed.linkId, parsed.publicKey, vaultKey);
+const approvalDone = approveLink(BASE, pc.token, parsed, vaultKey);
 const [, linked] = await Promise.all([approvalDone, awaitApproval(BASE, pending)]);
 
 check("linked device receives working credentials", Boolean(linked.credentials.token));
@@ -311,7 +337,7 @@ const linkedApi = new ApiClient(BASE, linked.credentials.token);
 const linkedKeys = await vaultKeysFrom(linked.vaultKey, linked.credentials.kdfSalt);
 const linkedHistory = await linkedApi.listClips(50);
 check("linked device decrypts existing history",
-  (await decryptText(linkedKeys,
+  (await openText(pc.userId, linkedKeys,
     linkedHistory.clips.find((c) => c.id === created.id)!.envelope)) === TEXT);
 
 // The claim deletes the row, so a replay finds nothing.
@@ -355,7 +381,7 @@ const phoneApi = new ApiClient(BASE, phone.credentials.token);
 const phoneKeys = await vaultKeysFrom(phone.vaultKey, phone.credentials.kdfSalt);
 const phoneHistory = await phoneApi.listClips(50);
 check("scanning device decrypts existing history",
-  (await decryptText(phoneKeys,
+  (await openText(pc.userId, phoneKeys,
     phoneHistory.clips.find((c) => c.id === created.id)!.envelope)) === TEXT);
 
 let replayRefused = false;
@@ -374,7 +400,7 @@ console.log("\n--- passphrase authority ---");
 // Holding the key is enough to wrap it under a passphrase of its own.
 const hijack = await openVault("the phone's own passphrase", phone.credentials.kdfSalt);
 const hijackBody = {
-  wrappedVaultKey: await wrapVaultKey(hijack.kek, phone.vaultKey),
+  wrappedVaultKey: await wrapVaultKey(hijack.kek, phone.vaultKey, { account: pc.userId, epoch: EPOCH }),
   authHash: await authHashOf(hijack.authProof),
 };
 await expectStatus("a device without the passphrase cannot replace it",
@@ -382,26 +408,26 @@ await expectStatus("a device without the passphrase cannot replace it",
 await expectStatus("nor by offering its own passphrase as the proof",
   () => phoneApi.putVaultKey({ ...hijackBody, authProof: hijack.authProof }), 403);
 check("the owner's passphrase still unlocks after the attempt",
-  (await unlockVault(pcApi, PASS, pc.kdfSalt, (await pcApi.vaultKey()).wrappedVaultKey))
+  (await unlockVault(pcApi, PASS, { ...pc, ...(await pcApi.vaultKey()) }))
     .vaultKey === vaultKey);
 
 let wrongCurrentRefused = false;
 try {
-  await changePassphrase(pcApi, pc.kdfSalt, "not the current one", "anything else");
+  await changePassphrase(pcApi, { account: pc.userId, kdfSalt: pc.kdfSalt, ring: ringOf(vaultKey, EPOCH) }, "not the current one", "anything else");
 } catch { wrongCurrentRefused = true; }
 check("changing the passphrase needs the current one", wrongCurrentRefused);
 
 console.log("\n--- passphrase rotation ---");
 
-await changePassphrase(pcApi, pc.kdfSalt, PASS, "a brand new passphrase");
+await changePassphrase(pcApi, { account: pc.userId, kdfSalt: pc.kdfSalt, ring: ringOf(vaultKey, EPOCH) }, PASS, "a brand new passphrase");
 const afterRotation = await pcApi.vaultKey();
 
-const withNew = await unlockVault(pcApi, "a brand new passphrase", pc.kdfSalt, afterRotation.wrappedVaultKey);
+const withNew = await unlockVault(pcApi, "a brand new passphrase", { ...pc, ...afterRotation });
 check("the new passphrase opens the same vault key", withNew.vaultKey === vaultKey);
 
 let oldRejected = false;
 try {
-  await unlockVault(pcApi, PASS, pc.kdfSalt, afterRotation.wrappedVaultKey);
+  await unlockVault(pcApi, PASS, { ...pc, ...afterRotation });
 } catch { oldRejected = true; }
 check("the old passphrase no longer unwraps it", oldRejected);
 
@@ -409,17 +435,17 @@ const stillReadable = await pcApi.listClips(20);
 const rotatedKeys = await vaultKeysFrom(withNew.vaultKey, pc.kdfSalt);
 const readBack = await Promise.all(
   stillReadable.clips.map((c) =>
-    decryptText(rotatedKeys, c.envelope).catch(() => null)),
+    openText(pc.userId, rotatedKeys, c.envelope).catch(() => null)),
 );
 check("clips written before the change still decrypt", readBack.includes(TEXT),
   "rotation should re-wrap 32 bytes, not re-encrypt history");
 
 // Put the account back so the suite can be run twice in a row. Without this
 // the next run cannot unlock the vault it left behind.
-await changePassphrase(pcApi, pc.kdfSalt, "a brand new passphrase", PASS);
+await changePassphrase(pcApi, { account: pc.userId, kdfSalt: pc.kdfSalt, ring: ringOf(vaultKey, EPOCH) }, "a brand new passphrase", PASS);
 const restored = await pcApi.vaultKey();
 check("the suite leaves the passphrase as it found it",
-  (await unlockVault(pcApi, PASS, pc.kdfSalt, restored.wrappedVaultKey)).vaultKey === vaultKey);
+  (await unlockVault(pcApi, PASS, { ...pc, ...restored })).vaultKey === vaultKey);
 
 console.log("\n--- tickets & revocation ---");
 /** Resolves true if the socket opens, false if the server refuses it. */
@@ -452,7 +478,9 @@ let revokedCloseCode: number | null = null;
 socket.addEventListener("close", (e) => { revokedCloseCode = e.code; });
 received.length = 0;
 
-await pcApi.revokeDevice(laptop.deviceId);
+await expectStatus("a token alone cannot revoke another device",
+  () => pcApi.revokeDevice(laptop.deviceId), 403);
+await revokeWithPassphrase(pcApi, laptop.deviceId, PASS);
 await expectStatus("revoked token stops working", () => laptopApi.me(), 401);
 check("revocation closes the device's open socket",
   await waitFor(() => revokedCloseCode !== null),
@@ -464,7 +492,7 @@ check("the device is told it was revoked before the close",
 
 const AFTER_REVOKE = `clip made after revocation # ${RUN}`;
 await pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: await encryptText(keys, AFTER_REVOKE),
+  type: "text", envelope: await sealFor(pc, keys, AFTER_REVOKE),
   contentHash: await dedupeHash(keys, AFTER_REVOKE), size: Buffer.byteLength(AFTER_REVOKE),
 });
 await new Promise((r) => setTimeout(r, 500));
@@ -586,8 +614,18 @@ console.log("\n--- re-key ---");
 const phoneDevice = await generateDeviceKeypair(false);
 const linkedDevice = await generateDeviceKeypair(false);
 check("a device registers its public key",
-  await registerDeviceKey(phoneApi, phoneDevice.publicKey));
-await registerDeviceKey(linkedApi, linkedDevice.publicKey);
+  await registerDeviceKey(phoneApi, phoneDevice.publicKey, {
+    account: pc.userId, deviceId: phone.credentials.deviceId, ring: ringOf(phone.vaultKey, EPOCH) }));
+await registerDeviceKey(linkedApi, linkedDevice.publicKey, {
+  account: pc.userId, deviceId: linked.credentials.deviceId, ring: ringOf(linked.vaultKey, EPOCH) });
+
+// Its key is on the server's list, but no device of the account vouched for it.
+const unknownInvite = await createInvite(pcApi, BASE, vaultKey);
+const unknown = (await claimInvite(
+  new ApiClient(BASE), unknownInvite.inviteId, unknownInvite.secret, `unknown-${RUN}`, "other",
+)).credentials;
+const unknownApi = new ApiClient(BASE, unknown.token);
+await unknownApi.setDeviceKey({ publicKey: (await generateDeviceKeypair(false)).publicKey });
 
 const phoneSocket = new WebSocket(await phoneApi.syncUrl());
 const phoneReceived: ServerMessage[] = [];
@@ -598,7 +636,7 @@ await waitFor(() => phoneReceived.some((m) => m.type === "ready"));
 
 const BEFORE_REKEY = `written before the re-key # ${RUN}`;
 const beforeRekey = await pcApi.createClip({ keyEpoch: EPOCH,
-  type: "text", envelope: await encryptText(keys, BEFORE_REKEY),
+  type: "text", envelope: await sealFor(pc, keys, BEFORE_REKEY),
   contentHash: await dedupeHash(keys, BEFORE_REKEY), size: Buffer.byteLength(BEFORE_REKEY),
 });
 
@@ -607,7 +645,7 @@ const rekeyed = await rekeyVault(
   pcApi,
   { account: pc.userId, kdfSalt: pc.kdfSalt, ring: ringOf(vaultKey, EPOCH) },
   PASS,
-  { onRotated: (ring) => { storedFirst = ring; } },
+  { ...(await pcApi.devices()), onRotated: (ring) => { storedFirst = ring; } },
 );
 const NEXT = EPOCH + 1;
 const newKey = currentKey(rekeyed.ring);
@@ -620,22 +658,32 @@ check("a device without a device key is reported as left out",
 check("devices with a device key are not",
   !rekeyed.unsealed.some((d) =>
     d.id === phone.credentials.deviceId || d.id === linked.credentials.deviceId));
+check("a device whose key nobody vouched for gets nothing, and is reported",
+  rekeyed.unsealed.some((d) => d.id === unknown.deviceId) && (await unknownApi.sealedVaultKey()).sealed === null);
+await unknownApi.revokeSelf();
 check("the revoked device is not offered the new key",
   !rekeyed.unsealed.some((d) => d.id === laptop.deviceId));
 check("connected devices are told about the re-key",
   await waitFor(() => phoneReceived.some((m) => m.type === "vault.rotated" && m.epoch === NEXT)));
 
 const phoneRing = await refreshVaultRing(
-  phoneApi, phoneDevice, phone.credentials.deviceId, ringOf(phone.vaultKey, EPOCH));
+  phoneApi, phoneDevice, phone.credentials.deviceId, ringOf(phone.vaultKey, EPOCH), pc.userId);
 check("a device opens its sealed copy of the new key",
   phoneRing.current === NEXT && currentKey(phoneRing) === newKey);
 check("and keeps the old key for anything not yet moved",
   phoneRing.keys[String(EPOCH)] === vaultKey);
 
+// The linked device has not picked the re-key up: its voucher is the one the pc made.
+const linkedListed = (await pcApi.devices()).devices.find((d) => d.id === linked.credentials.deviceId)!;
+check("the re-key vouches for an offline device's key under the new vault key",
+  await verifyKeyVoucher(newKey, {
+    kind: "device", account: pc.userId, id: linkedListed.id, epoch: NEXT, publicKey: linkedDevice.publicKey,
+  }, linkedListed.keyVoucher));
+
 const linkedSealed = (await linkedApi.sealedVaultKey()).sealed!;
 let crossRefused = false;
 try {
-  await openVaultKeyForDevice(phoneDevice, phone.credentials.deviceId, NEXT, linkedSealed);
+  await openVaultKeyForDevice(phoneDevice, phone.credentials.deviceId, NEXT, linkedSealed, vaultKey);
 } catch { crossRefused = true; }
 check("one device's sealed copy does not open for another", crossRefused);
 
@@ -662,7 +710,7 @@ check("re-encryption is safe to run again", again2.reencrypted === 0);
 const bumpedAfter = await pcApi.createClip({
   keyEpoch: NEXT,
   type: "text",
-  envelope: await encryptText(newKeys.byEpoch.get(NEXT)!, BEFORE_REKEY),
+  envelope: await sealFor(pc, newKeys.byEpoch.get(NEXT)!, BEFORE_REKEY),
   contentHash: await dedupeHash(newKeys.byEpoch.get(NEXT)!, BEFORE_REKEY),
   size: Buffer.byteLength(BEFORE_REKEY),
 });
@@ -673,19 +721,19 @@ const AFTER_REKEY = `written after the re-key # ${RUN}`;
 const afterRekey = await pcApi.createClip({
   keyEpoch: NEXT,
   type: "text",
-  envelope: await encryptText(newKeys.byEpoch.get(NEXT)!, AFTER_REKEY),
+  envelope: await sealFor(pc, newKeys.byEpoch.get(NEXT)!, AFTER_REKEY),
   contentHash: await dedupeHash(newKeys.byEpoch.get(NEXT)!, AFTER_REKEY),
   size: Buffer.byteLength(AFTER_REKEY),
 });
 check("the revoked device's key opens nothing written since",
-  (await decryptText(laptopKeys, (await pcApi.getClip(afterRekey.id)).envelope)
+  (await openText(pc.userId, laptopKeys, (await pcApi.getClip(afterRekey.id)).envelope)
     .catch(() => null)) === null);
 
 let staleCode = "";
 try {
   await pcApi.createClip({
     keyEpoch: EPOCH,
-    type: "text", envelope: await encryptText(keys, `stale # ${RUN}`),
+    type: "text", envelope: await sealFor(pc, keys, `stale # ${RUN}`),
     contentHash: await dedupeHash(keys, `stale # ${RUN}`), size: 8,
   });
 } catch (e) { staleCode = e instanceof ApiRequestError ? e.code : String(e); }
@@ -693,12 +741,15 @@ check("a write under the old key is refused as stale", staleCode === STALE_EPOCH
   `got ${staleCode}`);
 
 check("the passphrase unlocks the new key",
-  (await unlockVault(pcApi, PASS, pc.kdfSalt, (await pcApi.vaultKey()).wrappedVaultKey))
+  (await unlockVault(pcApi, PASS, { ...pc, ...(await pcApi.vaultKey()) }))
     .vaultKey === newKey);
 
+await revokeWithPassphrase(pcApi, linked.credentials.deviceId, PASS);
+check("the devices left are told which one was revoked, and by which",
+  await waitFor(() => phoneReceived.some((m) =>
+    m.type === "device.revoked" && m.deviceId === linked.credentials.deviceId && m.origin === pc.deviceId)));
 phoneSocket.close();
-await pcApi.revokeDevice(phone.credentials.deviceId);
-await pcApi.revokeDevice(linked.credentials.deviceId);
+await revokeWithPassphrase(pcApi, phone.credentials.deviceId, PASS);
 
 // A second account on the same server (decisions §43-§45): made by an admin
 // invite, so the suite needs no mail; then it must not reach the first
@@ -712,33 +763,54 @@ const second = await new ApiClient(BASE).signup({
 });
 check("an admin invite makes a second account", second.createdAccount === true && second.userId !== pc.userId);
 const secondApi = new ApiClient(BASE, second.token);
-const secondVault = await unlockVault(secondApi, OTHER_PASS, second.kdfSalt, second.wrappedVaultKey, true);
+const secondVault = await unlockVault(secondApi, OTHER_PASS, second, true);
 check("the second account gets a vault key of its own", Boolean(secondVault.vaultKey) && secondVault.vaultKey !== newKey);
 
 const secondClips = await secondApi.listClips();
 check("the second account sees none of the first account's clips",
   !secondClips.clips.some((c) => c.id === afterRekey.id || c.id === beforeRekey.id));
 await expectStatus("the second account cannot read the first's clip", () => secondApi.getClip(afterRekey.id), 404);
-await expectStatus("the second account cannot revoke the first's device", () => secondApi.revokeDevice(pc.deviceId), 404);
+await expectStatus("the second account cannot revoke the first's device", () => revokeWithPassphrase(secondApi, pc.deviceId, OTHER_PASS), 404);
 check("the first account's device still works", (await pcApi.me()).deviceId === pc.deviceId);
 
-const { kdfSalt: secondSalt } = await new ApiClient(BASE).signinSalt(OTHER_EMAIL);
+const { kdfSalt: secondSalt, kdf: secondKdf } = await new ApiClient(BASE).signinSalt(OTHER_EMAIL);
 check("sign-in finds the second account's salt by email", secondSalt === second.kdfSalt);
+check("a new account's passphrase goes through Argon2id", secondKdf === ARGON2ID);
 await expectStatus("sign-in refuses the wrong passphrase", async () =>
   new ApiClient(BASE).signin({
     email: OTHER_EMAIL, deviceName: `wrong-${RUN}`, platform: "linux",
-    authProof: (await openVault("not the passphrase", secondSalt)).authProof,
+    authProof: (await openVault("not the passphrase", secondSalt, ARGON2ID)).authProof,
   }), 403);
 const signedIn = await new ApiClient(BASE).signin({
   email: OTHER_EMAIL, deviceName: `signed-in-${RUN}`, platform: "linux",
-  authProof: (await openVault(OTHER_PASS, secondSalt)).authProof,
+  authProof: (await openVault(OTHER_PASS, secondSalt, ARGON2ID)).authProof,
 });
 const signedInVault = await unlockVault(
-  new ApiClient(BASE, signedIn.token), OTHER_PASS, signedIn.kdfSalt, signedIn.wrappedVaultKey,
+  new ApiClient(BASE, signedIn.token), OTHER_PASS, signedIn,
 );
 check("the passphrase signs a new device into the second account, with its key",
   signedIn.userId === second.userId && signedInVault.vaultKey === secondVault.vaultKey);
 await new ApiClient(BASE, signedIn.token).revokeSelf();
+
+// Put back to PBKDF2, as an account from before Argon2id has it (decisions
+// §66). Everything that takes the passphrase has to ask the server which.
+const viaPbkdf2 = await openVault(OTHER_PASS, secondSalt);
+await secondApi.putVaultKey({
+  wrappedVaultKey: await wrapVaultKey(viaPbkdf2.kek, secondVault.vaultKey, { account: second.userId, epoch: 0 }),
+  kdf: null,
+  authHash: await authHashOf(viaPbkdf2.authProof),
+  authProof: (await openVault(OTHER_PASS, secondSalt, ARGON2ID)).authProof,
+  keyEpoch: 0,
+});
+const olderDevice = await signIn({
+  baseUrl: BASE, email: OTHER_EMAIL, passphrase: OTHER_PASS, deviceName: `older-${RUN}`, platform: "linux",
+});
+check("a passphrase from before Argon2id still signs in, to the same vault key", olderDevice.vaultKey === secondVault.vaultKey);
+await revokeWithPassphrase(secondApi, olderDevice.credentials.deviceId, OTHER_PASS);
+await expectStatus("and signs that device out again", () => new ApiClient(BASE, olderDevice.credentials.token).me(), 401);
+await changePassphrase(secondApi, { account: second.userId, kdfSalt: second.kdfSalt, ring: ringOf(secondVault.vaultKey, 0) }, OTHER_PASS, "somewhere in between");
+await changePassphrase(secondApi, { account: second.userId, kdfSalt: second.kdfSalt, ring: ringOf(secondVault.vaultKey, 0) }, "somewhere in between", OTHER_PASS);
+check("changing the passphrase moves it to Argon2id", (await secondApi.vaultKey()).kdf === ARGON2ID);
 
 // The recovery key (decisions §48): the second account's passphrase is
 // forgotten, and the recovery key resets it without touching the vault key.
@@ -754,10 +826,11 @@ const recovered = await recoverAccount({
 });
 check("the recovery key opens the same vault key and enrols a device",
   recovered.vaultKey === secondVault.vaultKey && recovered.credentials.userId === second.userId);
+check("recovery leaves it on Argon2id", recovered.credentials.kdf === ARGON2ID);
 await expectStatus("after recovery the old passphrase signs nothing in", async () =>
   new ApiClient(BASE).signin({
     email: OTHER_EMAIL, deviceName: `old-pass-${RUN}`, platform: "linux",
-    authProof: (await openVault(OTHER_PASS, second.kdfSalt)).authProof,
+    authProof: (await openVault(OTHER_PASS, second.kdfSalt, ARGON2ID)).authProof,
   }), 403);
 check("the device enrolled before recovery keeps working", (await secondApi.me()).deviceId === second.deviceId);
 await expectStatus("a recovery key for another account opens nothing", async () =>
@@ -771,7 +844,7 @@ const SECOND_TEXT = `the second account's clip # ${RUN}`;
 const secondKeys = await vaultKeysFrom(secondVault.vaultKey, second.kdfSalt);
 const secondClip = await secondApi.createClip({
   keyEpoch: 0, type: "text",
-  envelope: await encryptText(secondKeys, SECOND_TEXT),
+  envelope: await sealFor(second, secondKeys, SECOND_TEXT),
   contentHash: await dedupeHash(secondKeys, SECOND_TEXT),
   size: Buffer.byteLength(SECOND_TEXT),
 });
@@ -779,14 +852,21 @@ const exported = await secondApi.exportAccount();
 check("the export holds the account's clips, and only as ciphertext",
   exported.clips.some((c) => c.id === secondClip.id) &&
   !JSON.stringify(exported).includes(SECOND_TEXT) &&
-  (await decryptText(secondKeys, exported.clips.find((c) => c.id === secondClip.id)!.envelope)) === SECOND_TEXT);
+  (await openText(second.userId, secondKeys, exported.clips.find((c) => c.id === secondClip.id)!.envelope)) === SECOND_TEXT);
 await expectStatus("deleting needs the passphrase, not just the token", () => secondApi.deleteAccount({}), 400);
-await deleteAccountWithPassphrase(secondApi, RESET_PASS, second.kdfSalt);
+const secondRekey = await rekeyVault(
+  secondApi, { account: second.userId, kdfSalt: second.kdfSalt, ring: ringOf(secondVault.vaultKey, 0) }, RESET_PASS,
+  { devices: (await secondApi.devices()).devices },
+);
+check("a re-key under Argon2id moves the vault, and the passphrase opens the new key",
+  secondRekey.epoch === 1 &&
+  (await unlockVault(secondApi, RESET_PASS, { ...second, ...(await secondApi.vaultKey()) })).vaultKey === secondRekey.ring.keys["1"]);
+await deleteAccountWithPassphrase(secondApi, RESET_PASS);
 await expectStatus("the deleted account's device is gone", () => secondApi.me(), 401);
 await expectStatus("the deleted account's passphrase signs nothing in", async () =>
   new ApiClient(BASE).signin({
     email: OTHER_EMAIL, deviceName: `after-${RUN}`, platform: "linux",
-    authProof: (await openVault(RESET_PASS, second.kdfSalt)).authProof,
+    authProof: (await openVault(RESET_PASS, second.kdfSalt, ARGON2ID)).authProof,
   }), 403);
 check("the first account is untouched by the deletion", (await pcApi.getClip(afterRekey.id)).id === afterRekey.id);
 

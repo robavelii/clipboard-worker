@@ -23,16 +23,19 @@ beforeEach(async () => {
       "link_requests",
       "invites",
       "email_codes",
+      "mail_counts",
       "deletion_codes",
       "email_changes",
       "signup_invites",
+      "signin_attempts",
       "users",
     ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
   );
   // Plans are seeded by migration; a test that changed one puts it back.
   await env.DB.prepare(
     `UPDATE plans SET max_devices = 3, text_ttl_days = 7, file_ttl_days = 7, files = 0,
-            storage_bytes = 52428800, class_a = 2000, class_b = 20000, max_pins = NULL WHERE name = 'free'`,
+            storage_bytes = 52428800, class_a = 2000, class_b = 20000, max_pins = NULL,
+            max_clips = 5000, clip_bytes = 26214400 WHERE name = 'free'`,
   ).run();
   // R2 persists across tests the same way.
   const { objects } = await env.BLOBS.list();

@@ -8,7 +8,11 @@
  *   - any other GET or HEAD gets index.html (single-page-application);
  *   - the rules in `_headers` apply to every asset response. They carry the
  *     CSP the web UI depends on, so a server that skipped them would serve
- *     the vault-holding page without its main defence.
+ *     the vault-holding page without its main defence. All but
+ *     Strict-Transport-Security: it binds every port of the host, and a
+ *     self-hosted server often shares its machine (a tailnet name, a home
+ *     server) with services on plain HTTP. The proxy that terminates TLS
+ *     may add it.
  *
  * ETag and If-None-Match are honoured; everything else is revalidated on
  * each load, as Cloudflare does by default.
@@ -51,8 +55,9 @@ export function parseHeaders(text: string): HeaderRule[] {
     if (!raw.trim() || raw.trimStart().startsWith("#")) continue;
     if (/^\s/.test(raw)) {
       const colon = raw.indexOf(":");
-      if (current && colon > 0) {
-        current.headers.push([raw.slice(0, colon).trim(), raw.slice(colon + 1).trim()]);
+      const name = raw.slice(0, colon).trim();
+      if (current && colon > 0 && name.toLowerCase() !== "strict-transport-security") {
+        current.headers.push([name, raw.slice(colon + 1).trim()]);
       }
       continue;
     }

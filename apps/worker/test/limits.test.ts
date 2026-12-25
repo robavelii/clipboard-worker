@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { ADMIN_SECRET, api, bootstrap, freshAddress } from "./helpers";
+import type { ListClipsResponse } from "@clipsync/protocol";
+import { beforeEach, describe, expect, it } from "vitest";
+import { clientAddress } from "../src/limits";
+import { ADMIN_SECRET, api, bootstrap, freshAddress, roomInTheMinute, v2Envelope } from "./helpers";
+
+beforeEach(() => roomInTheMinute());
 
 /** Raw P-256 point, base64url: the shape /link/request validates. */
 function publicKey(n: number): string {
@@ -96,6 +100,71 @@ describe("rate limits (audit O4)", () => {
     }
     expect(statuses).toContain(429);
   });
+});
+
+/** Decisions §63. */
+describe("an IPv6 client", () => {
+  const guess = (ip: string) =>
+    api("/api/devices/pair", { method: "POST", ip, body: { code: "PAIR-AAAA-AAAA", deviceName: "guesser", platform: "linux" } });
+  const group = () => Math.floor(Math.random() * 0xffff).toString(16);
+
+  it("has one budget for its whole /64, however the address is written", async () => {
+    const net = `2001:db8:${group()}:${group()}`;
+    for (let i = 0; i < 10; i++) expect((await guess(`${net}::${i + 1}`)).status).toBe(400);
+    expect((await guess(`${net}::ffff`)).status).toBe(429);
+    expect((await guess(`${net}:1:2:3:4`)).status).toBe(429);
+  });
+
+  it("does not share it with the next /64", async () => {
+    const net = `2001:db8:${group()}`;
+    for (let i = 0; i < 11; i++) await guess(`${net}:1::${i + 1}`);
+    expect((await guess(`${net}:2::1`)).status).toBe(400);
+  });
+
+  it("is an IPv4 client when that is what the address holds", () => {
+    const at = (address: string) => clientAddress({ header: () => address });
+    expect(at("::ffff:203.0.113.9")).toBe("203.0.113.9");
+    expect(at("203.0.113.9")).toBe("203.0.113.9");
+    expect(at("2001:db8::1")).toBe(at("2001:0DB8:0:0:ffff::2"));
+    expect(at("2001:db8::1")).not.toBe(at("2001:db8:0:1::1"));
+    expect(at("::1")).toBeNull();
+  });
+});
+
+describe("what a signed-in device may write", () => {
+  const clip = (token: string, deviceId: string, contentHash: string) =>
+    api("/api/clips", {
+      method: "POST",
+      token,
+      body: { type: "text", envelope: v2Envelope(deviceId), contentHash, size: 1, keyEpoch: 0 },
+    });
+
+  it("holds no content hash longer than one can be", async () => {
+    const { token, deviceId } = await bootstrap();
+    expect((await clip(token, deviceId, "h".repeat(129))).status).toBe(400);
+    expect((await clip(token, deviceId, "h".repeat(128))).status).toBe(200);
+    const { clips } = (await (await api("/api/clips", { token })).json()) as ListClipsResponse;
+    const reencrypt = await api("/api/clips/reencrypt", {
+      method: "POST",
+      token,
+      body: { items: [{ id: clips[0]!.id, fromEpoch: 0, envelope: v2Envelope(deviceId), contentHash: "h".repeat(129) }] },
+    });
+    expect(reencrypt.status).toBe(400);
+  });
+
+  it("stops at 120 a minute for the account, and only for that kind of write", async () => {
+    const { token, deviceId } = await bootstrap();
+    const statuses: number[] = [];
+    // The limiter's minute may turn over on the way, once.
+    while (!statuses.includes(429) && statuses.length < 250) {
+      const some = await Promise.all(Array.from({ length: 10 }, () => clip(token, deviceId, "again")));
+      statuses.push(...some.map((r) => r.status));
+    }
+    expect(statuses).toContain(429);
+    expect(statuses.filter((s) => s === 200).length).toBeGreaterThanOrEqual(120);
+    expect((await api("/api/sync/ticket", { method: "POST", token })).status).toBe(200);
+    expect((await api("/api/clips", { token })).status).toBe(200);
+  }, 30_000);
 });
 
 describe("pending link requests (audit O4)", () => {

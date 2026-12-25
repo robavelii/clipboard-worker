@@ -20,6 +20,33 @@ const hasXclip = (() => {
     return false;
   }
 })();
+/** Copy as a password manager does on this platform: text, marked secret. */
+function copyMarked(): void {
+  const quiet = { stdio: ["pipe", "ignore", "inherit"] as ("pipe" | "ignore" | "inherit")[] };
+  if (process.platform === "darwin") {
+    execFileSync("osascript", ["-l", "JavaScript", "-e", `
+      ObjC.import('AppKit');
+      var pb = $.NSPasteboard.generalPasteboard;
+      pb.clearContents;
+      pb.setStringForType('marked', 'public.utf8-plain-text');
+      pb.setStringForType('', 'org.nspasteboard.ConcealedType');
+      if (pb.stringForType('public.utf8-plain-text').js !== 'marked') throw new Error('not kept');`], quiet);
+  } else if (process.platform === "win32") {
+    execFileSync("powershell.exe", ["-NoProfile", "-STA", "-Command", `
+      Add-Type -AssemblyName System.Windows.Forms
+      $d = New-Object System.Windows.Forms.DataObject
+      $d.SetText('marked')
+      $d.SetData('ExcludeClipboardContentFromMonitorProcessing', (New-Object System.IO.MemoryStream(,[byte[]](0,0,0,0))))
+      [System.Windows.Forms.Clipboard]::SetDataObject($d, $true)`], quiet);
+  } else {
+    // xclip offers one target at a time: the mark alone, then.
+    execFileSync("xclip", ["-selection", "clipboard", "-t", "x-kde-passwordManagerHint", "-i"], {
+      input: "secret",
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+  }
+}
+
 const native = hasXclip || process.platform === "darwin" || process.platform === "win32";
 
 describe.skipIf(!native)("this machine's clipboard", () => {
@@ -60,6 +87,13 @@ describe.skipIf(!native)("this machine's clipboard", () => {
       expect(await Promise.all(files.map((f) => realpath(f))), `round ${round}`).toEqual([file]);
     }
   }, 120_000);
+
+  it("knows a copy marked secret from an ordinary one", async () => {
+    copyMarked();
+    expect(await clipboard.isSecret!()).toBe(true);
+    await clipboard.write("not marked");
+    expect(await clipboard.isSecret!()).toBe(false);
+  }, 60_000);
 
   it("announces a change", async () => {
     let changes = 0;

@@ -88,3 +88,12 @@ describe("the account's plan", () => {
     expect(plan.maxDevices).toBeNull();
   });
 });
+
+describe("a device's name", () => {
+  it("is refused with characters that would change how a terminal shows it", async () => {
+    const owner = await bootstrap();
+    const rename = (name: string) => api(`/api/devices/${owner.deviceId}`, { method: "PATCH", token: owner.token, body: { name } });
+    for (const name of ["phone\u001b[2K", "two\nlines", "x\u202egnp"]) expect((await rename(name)).status).toBe(400);
+    for (const name of ["ስልክ", "👩‍💻 desk"]) expect((await rename(name)).status).toBe(200);
+  });
+});

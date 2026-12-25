@@ -20,7 +20,7 @@ run yourself, stores and relays ciphertext it has no key for.
   over one WebSocket per device.
 - **History.** Every clip, searchable and pinnable, in the web app, the
   `clipsync history` command and the tray panel. Unpinned text is forgotten
-  after 30 days, images and files after 7.
+  after 30 days (7 on the free plan), images and files after 7.
 - **Images and files.** Screenshots and copied images sync through the
   clipboard like text. Files copied in a file manager are sent too, and can be
   saved on the other side, ready to paste.

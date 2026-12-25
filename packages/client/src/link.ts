@@ -7,7 +7,9 @@
 
 import {
   createLinkKeypair,
+  createLinkSecret,
   fingerprint,
+  LINK_SECRET_PATTERN,
   openFromDevice,
   sealToDevice,
   type LinkKeypair,
@@ -34,38 +36,51 @@ function endpoint(baseUrl: string, path: string): string {
 
 export interface PendingLink {
   keypair: LinkKeypair;
+  /** In the QR and nowhere else: an approval has to be sealed with it. */
+  secret: string;
   linkId: string;
   pickupToken: string;
   expiresAt: number;
-  /** The URL encoded into the QR. Carries the public key out of band. */
+  /** The URL encoded into the QR. Carries the public key and the secret out of band. */
   url: string;
   /** Shown on both devices so a human can confirm they match. */
   fingerprint: string;
 }
 
+/** What a link URL says about the device that made it. */
+export interface DeviceLink {
+  linkId: string;
+  publicKey: string;
+  /** null from a device whose release predates it (decisions §57). */
+  secret: string | null;
+}
+
+/** Raw P-256 point, base64url. */
+const PUBLIC_KEY_PATTERN = /^[A-Za-z0-9_-]{87}$/;
+
 /**
- * The public key travels inside the URL fragment. A fragment is never sent to
- * the server by a browser, so even when this link is opened in the web UI the
- * key reaches the approving page without the server seeing which key was
- * scanned.
+ * The public key and the secret travel inside the URL fragment. A fragment is
+ * never sent to the server by a browser, so even when this link is opened in
+ * the web UI both reach the approving page without the server seeing them.
  */
-export function buildLinkUrl(baseUrl: string, linkId: string, publicKey: string): string {
+export function buildLinkUrl(baseUrl: string, linkId: string, publicKey: string, secret: string): string {
   const url = new URL("/link", baseUrl);
-  url.hash = `${linkId}.${publicKey}`;
+  url.hash = [linkId, publicKey, secret].join(".");
   return url.toString();
 }
 
-export function parseLinkUrl(
-  input: string,
-): { linkId: string; publicKey: string } | null {
+/** null for anything but a whole link: one cut short must not pass for an older device's. */
+export function parseLinkUrl(input: string): DeviceLink | null {
+  let hash: string;
   try {
-    const hash = new URL(input.trim()).hash.replace(/^#/, "");
-    const dot = hash.indexOf(".");
-    if (dot < 1) return null;
-    return { linkId: hash.slice(0, dot), publicKey: hash.slice(dot + 1) };
+    hash = new URL(input.trim()).hash.replace(/^#/, "");
   } catch {
     return null;
   }
+  const [linkId, publicKey, secret = null, ...rest] = hash.split(".");
+  if (!linkId || !publicKey || !PUBLIC_KEY_PATTERN.test(publicKey) || rest.length) return null;
+  if (secret !== null && !LINK_SECRET_PATTERN.test(secret)) return null;
+  return { linkId, publicKey, secret };
 }
 
 /** Joining device: publish a public key and describe how to approve it. */
@@ -75,6 +90,7 @@ export async function beginLink(
   platform: Platform,
 ): Promise<PendingLink> {
   const keypair = await createLinkKeypair();
+  const secret = createLinkSecret();
 
   const res = await fetch(endpoint(baseUrl, "/api/link/request"), {
     method: "POST",
@@ -96,11 +112,12 @@ export async function beginLink(
 
   return {
     keypair,
+    secret,
     linkId,
     pickupToken,
     expiresAt,
-    url: buildLinkUrl(baseUrl, linkId, keypair.publicKey),
-    fingerprint: await fingerprint(keypair.publicKey),
+    url: buildLinkUrl(baseUrl, linkId, keypair.publicKey, secret),
+    fingerprint: await fingerprint(keypair.publicKey, secret),
   };
 }
 
@@ -151,6 +168,7 @@ export async function awaitApproval(
       pending.keypair,
       result.approverPublicKey,
       result.wrappedSecret,
+      pending.secret,
     );
 
     return { credentials: result.credentials, vaultKey };
@@ -179,28 +197,28 @@ export async function inspectLink(
  * The vault key rather than the passphrase, so a linked device can read the
  * clipboard without gaining the ability to change the passphrase.
  *
- * `expectedPublicKey` is the key that arrived out of band. It is compared
- * against what the server returned, which is what defeats a server that tries
- * to substitute its own key.
+ * `link` is what arrived out of band. Its public key is compared against what
+ * the server returned, which is what defeats a server that tries to substitute
+ * its own key. Its secret shows the joining device who approved it.
  */
 export async function approveLink(
   baseUrl: string,
   token: string,
-  linkId: string,
-  expectedPublicKey: string,
+  { linkId, publicKey, secret }: DeviceLink,
   vaultKey: string,
 ): Promise<{ deviceName: string }> {
   const status = await inspectLink(baseUrl, token, linkId);
 
-  if (status.publicKey !== expectedPublicKey) {
+  if (status.publicKey !== publicKey) {
     throw new Error(
       "the key the server returned does not match the one you scanned -- refusing to approve",
     );
   }
 
   const { envelope, approverPublicKey } = await sealToDevice(
-    expectedPublicKey,
+    publicKey,
     vaultKey,
+    secret,
   );
 
   const res = await fetch(endpoint(baseUrl, `/api/link/${linkId}/approve`), {

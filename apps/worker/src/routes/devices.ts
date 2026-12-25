@@ -8,11 +8,13 @@ import type {
   PairCodeResponse,
   PairRequest,
   RenameDeviceRequest,
+  RevokeDeviceRequest,
   SetDeviceKeyRequest,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
-import { rateLimit } from "../limits";
-import { getUserById, PUBLIC_KEY_PATTERN, toDevice, type DeviceRow } from "../db";
+import { accountLimit, passphraseLimit, rateLimit } from "../limits";
+import { getUserById, KEY_VOUCHER_PATTERN, PUBLIC_KEY_PATTERN, toDevice, type DeviceRow, type UserRow } from "../db";
+import { provesPassphrase } from "../at-rest";
 import { newPairCode, normalisePairCode, sha256 } from "../ids";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
 
@@ -21,7 +23,7 @@ const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
 export const deviceRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
 
   /** Mint a single-use pairing code from an already-trusted device. */
-  .post("/pair-code", requireDevice, async (c) => {
+  .post("/pair-code", requireDevice, accountLimit("pair-code"), async (c) => {
     const code = newPairCode();
     const expiresAt = Date.now() + PAIR_CODE_TTL_MS;
 
@@ -69,7 +71,7 @@ export const deviceRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       });
     }
 
-    const user = await getUserById(c.env.DB, claimed.user_id);
+    const user = await getUserById(c.env, claimed.user_id);
     if (!user) throw new HTTPException(500, { message: "account missing" });
 
     const { deviceId, token } = await createDevice(
@@ -84,6 +86,7 @@ export const deviceRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       deviceId,
       token,
       kdfSalt: user.kdf_salt,
+      kdf: user.kdf,
       wrappedVaultKey: user.wrapped_vault_key,
       keyEpoch: user.key_epoch,
     });
@@ -93,7 +96,10 @@ export const deviceRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
    * Register this device's long-term public key, so a re-key can seal the new
    * vault key to it. Replacing it is allowed: a browser that lost its
    * IndexedDB, or an agent whose config was rewritten, needs a new one, and
-   * the token already proves this is the device.
+   * the token already proves this is the device. What it can't prove is that
+   * the device holds the vault key: that is what the voucher shows the
+   * others (decisions §56). One for an epoch the account has left, or not
+   * reached, is dropped, and a new key never keeps the old key's.
    */
   .put("/me/key", requireDevice, async (c) => {
     const body = await c.req
@@ -107,8 +113,20 @@ export const deviceRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         message: "publicKey must be a raw P-256 point in base64url",
       });
     }
-    await c.env.DB.prepare("UPDATE devices SET public_key = ? WHERE id = ?")
-      .bind(body.publicKey, c.var.device.deviceId)
+    const { voucher = null, epoch = null } = body;
+    if (voucher !== null && (typeof voucher !== "string" || !KEY_VOUCHER_PATTERN.test(voucher) || !Number.isSafeInteger(epoch))) {
+      throw new HTTPException(400, { message: "voucher must be an m1 voucher, with the epoch it is for" });
+    }
+    await c.env.DB.prepare(
+      `UPDATE devices SET
+         key_voucher = CASE
+           WHEN ?2 IS NOT NULL AND ?3 = (SELECT key_epoch FROM users WHERE id = devices.user_id) THEN ?2
+           WHEN public_key = ?1 THEN key_voucher
+         END,
+         public_key = ?1
+       WHERE id = ?4`,
+    )
+      .bind(body.publicKey, voucher, epoch, c.var.device.deviceId)
       .run();
     return c.json({ ok: true });
   })
@@ -175,37 +193,68 @@ export const deviceRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     return c.json({ ok: true, name });
   })
 
-  /** Revoke a lost device. Its token stops resolving immediately. */
-  .delete("/:id", requireDevice, async (c) => {
+  /**
+   * Revoke a lost device. Its token stops resolving immediately. It takes the
+   * passphrase's proof, so that whoever has only a device's token can't sign
+   * the owner's other devices out, and the ones left are told (decisions §65).
+   */
+  .delete("/:id", requireDevice, passphraseLimit, async (c) => {
     const id = c.req.param("id");
-    if (id === c.var.device.deviceId) {
+    const { deviceId, deviceName, userId } = c.var.device;
+    if (id === deviceId) {
       throw new HTTPException(400, {
         message: "a device cannot revoke itself",
       });
     }
+    const body = await c.req.json<Partial<RevokeDeviceRequest> | null>().catch(() => null);
+    const user = await c.env.DB.prepare("SELECT id, auth_hash FROM users WHERE id = ?").bind(userId).first<Pick<UserRow, "id" | "auth_hash">>();
+    // Without one there is nothing to compare a proof with (decisions §65).
+    if (user?.auth_hash) {
+      const proof = body?.authProof;
+      if (typeof proof !== "string" || !proof) {
+        throw new HTTPException(403, {
+          message: "revoking another device needs your passphrase -- do it in the web app's settings, or update this client",
+        });
+      }
+      if (!(await provesPassphrase(c.env, user, proof))) {
+        throw new HTTPException(403, { message: "that is not this account's passphrase" });
+      }
+    }
 
-    const [res] = await c.env.DB.batch([
+    const [res] = await c.env.DB.batch<{ name: string }>([
       c.env.DB.prepare(
         `UPDATE devices SET revoked_at = ?
-          WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
-      ).bind(Date.now(), id, c.var.device.userId),
+          WHERE id = ? AND user_id = ? AND revoked_at IS NULL RETURNING name`,
+      ).bind(Date.now(), id, userId),
       // Its copy of the current vault key goes too. It could not fetch it
       // without a token anyway; this keeps the table to devices that can.
       c.env.DB.prepare(
         `DELETE FROM sealed_vault_keys WHERE device_id = ?
            AND device_id IN (SELECT id FROM devices WHERE user_id = ?)`,
-      ).bind(id, c.var.device.userId),
+      ).bind(id, userId),
     ]);
-
-    if (!res?.meta.changes) {
+    const revoked = res?.results[0];
+    if (!revoked) {
       throw new HTTPException(404, { message: "device not found" });
     }
 
     // The token no longer resolves, but a socket opened before this moment
     // would keep receiving clips. Awaited rather than deferred, so "revoked"
-    // in the response means the device has actually been cut off.
+    // in the response means the device has actually been cut off. The others
+    // are told after it, so it never hears of itself.
+    const room = c.env.SYNC.getByName(userId);
     try {
-      await c.env.SYNC.getByName(c.var.device.userId).disconnect(id);
+      await room.disconnect(id);
+      await room.broadcast({
+        version: 1,
+        eventId: crypto.randomUUID(),
+        origin: deviceId,
+        timestamp: Date.now(),
+        type: "device.revoked",
+        deviceId: id,
+        deviceName: revoked.name,
+        byName: deviceName,
+      });
     } catch (error) {
       console.error({ msg: "disconnect on revoke failed", deviceId: id, error });
     }

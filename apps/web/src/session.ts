@@ -3,23 +3,28 @@
  *
  * Three stores on purpose:
  *   - credentials in localStorage, so the browser stays a paired device;
- *   - the vault keys in sessionStorage, so closing the tab drops them (or
- *     localStorage, if the device opts in -- see {@link cacheRing});
- *   - this device's keypair in IndexedDB, non-extractable, so a re-key can
- *     seal the new vault key to it. The page can use the private key but
- *     never read it back, so nothing in the page can leak it.
- * The passphrase is never stored and never sent anywhere.
+ *   - the vault keys in IndexedDB, for this tab or, if the device opts in,
+ *     every tab (vaultStore.ts, {@link cacheRing});
+ *   - this device's keypair in IndexedDB, so a re-key can seal the new vault
+ *     key to it.
+ * Both kinds of key are non-extractable: the page can use them but never read
+ * them back, so nothing in the page can copy them out. What needs the vault
+ * key itself, such as adding a device, asks for the passphrase, which is
+ * never stored and never sent anywhere.
  */
 
 import type { Credentials } from "@clipsync/protocol";
-import { generateDeviceKeypair, type DeviceKeypair, type VaultKey } from "@clipsync/crypto";
+import { generateDeviceKeypair, lockVaultKey, type DeviceKeypair, type VaultKey } from "@clipsync/crypto";
 import { unlockVault } from "@clipsync/client/vault";
-import { refreshVaultRing, registerDeviceKey } from "@clipsync/client/rekey";
-import { ringOf, withKey, type VaultRing } from "@clipsync/client/ring";
+import { NoSealedKeyError, refreshVaultRing, registerDeviceKey } from "@clipsync/client/rekey";
+import { ringOf, withKey, type LockedRing, type VaultRing } from "@clipsync/client/ring";
 import type { ApiClient } from "@clipsync/client";
+import { forgetRing, isKept, loadRing, saveRing, shareRing } from "./vaultStore";
+
+export { sweepClosedTabs } from "./vaultStore";
 
 const CREDS_KEY = "clipsync.credentials";
-/** The vault keys by epoch, as a VaultRing in JSON. */
+/** The vault keys by epoch, as a VaultRing in JSON, written by builds from before they were locked. */
 const RING_KEY = "clipsync.vaultRing";
 /** A single vault key, written by builds from before key epochs. */
 const LEGACY_KEY = "clipsync.vaultKey";
@@ -46,57 +51,76 @@ export function clearSession(): void {
   if (creds) void forgetDeviceKey(creds.deviceId);
 }
 
-function parseRing(raw: string | null): VaultRing | null {
-  if (!raw) return null;
-  try {
-    const ring = JSON.parse(raw) as VaultRing;
-    return typeof ring.current === "number" && ring.keys?.[String(ring.current)]
-      ? ring
-      : null;
-  } catch {
-    return null;
+/** What an older version stored in the clear, wherever it is. */
+function plainRing(): VaultRing | null {
+  for (const store of [sessionStorage, localStorage]) {
+    try {
+      const ring = JSON.parse(store.getItem(RING_KEY) ?? "null") as VaultRing | null;
+      if (typeof ring?.current === "number" && ring.keys?.[String(ring.current)]) return ring;
+    } catch {
+      /* not one of ours */
+    }
   }
-}
-
-/** The vault keys cached for this device, if it is unlocked. */
-export function cachedRing(): VaultRing | null {
-  const ring =
-    parseRing(sessionStorage.getItem(RING_KEY)) ??
-    parseRing(localStorage.getItem(RING_KEY));
-  if (ring) return ring;
   // Cached before key epochs existed, which makes it the epoch-0 key.
   const legacy = sessionStorage.getItem(LEGACY_KEY) ?? localStorage.getItem(LEGACY_KEY);
   return legacy ? ringOf(legacy, 0) : null;
 }
 
-export function isPersisted(): boolean {
-  return localStorage.getItem(RING_KEY) !== null || localStorage.getItem(LEGACY_KEY) !== null;
-}
-
-/**
- * Cache the keys for this device.
- *
- * `persist` moves them to localStorage, which survives closing the tab. That
- * is a real weakening -- anyone who can unlock the phone can then read the
- * clipboard history -- but sharing into ClipSync opens a *new* tab every
- * time, so without it the share sheet would demand the passphrase on every
- * use and nobody would use it. Offered as an explicit choice rather than a
- * default. Left out, the keys stay wherever they already are.
- */
-export function cacheRing(ring: VaultRing, persist = isPersisted()): void {
-  forgetVaultKey();
-  (persist ? localStorage : sessionStorage).setItem(RING_KEY, JSON.stringify(ring));
-}
-
-export function forgetVaultKey(): void {
+function wipePlain(): void {
   for (const store of [sessionStorage, localStorage]) {
     store.removeItem(RING_KEY);
     store.removeItem(LEGACY_KEY);
   }
 }
 
+/** The new keys of a ring, in the only form this browser keeps. */
+export const keepLocked = ({ kdfSalt }: Pick<Credentials, "kdfSalt">) => (vaultKey: VaultKey) => lockVaultKey(vaultKey, kdfSalt);
+
+let moving: Promise<LockedRing | null> | null = null;
+
+/** The vault keys kept for this device, if it is unlocked. */
+export function cachedRing(creds: Pick<Credentials, "deviceId" | "kdfSalt">): Promise<LockedRing | null> {
+  return (moving ??= (async () => {
+    const plain = plainRing();
+    if (!plain) return loadRing();
+    const lock = keepLocked(creds);
+    const keys = await Promise.all(Object.entries(plain.keys).map(async ([epoch, key]) => [epoch, await lock(key)] as const));
+    const ring: LockedRing = { current: plain.current, keys: Object.fromEntries(keys) };
+    // Wiped only once the locked keys are safe: this may be the only copy.
+    if (await saveRing(ring, creds.deviceId, isPersisted())) wipePlain();
+    return ring;
+  })().finally(() => (moving = null)));
+}
+
+export function isPersisted(): boolean {
+  return isKept() || localStorage.getItem(RING_KEY) !== null || localStorage.getItem(LEGACY_KEY) !== null;
+}
+
 /**
- * Expensive: runs PBKDF2, then unwraps or migrates the vault key.
+ * Keep the keys for this device: for this tab, or with `persist` for every
+ * tab until told otherwise. That is a real weakening -- anyone who can unlock
+ * the phone can then read the clipboard history -- but sharing into ClipSync
+ * opens a *new* tab every time, so without it the share sheet would demand
+ * the passphrase on every use and nobody would use it. Offered as an explicit
+ * choice rather than a default. Left out, the keys stay wherever they already
+ * are.
+ */
+export async function cacheRing(
+  ring: LockedRing,
+  { deviceId }: Pick<Credentials, "deviceId">,
+  persist = isPersisted(),
+): Promise<void> {
+  await saveRing(ring, deviceId, persist);
+  wipePlain();
+}
+
+export function forgetVaultKey(): void {
+  wipePlain();
+  forgetRing();
+}
+
+/**
+ * Expensive: runs the KDF, then unwraps or migrates the vault key.
  *
  * Fetches the wrapped key rather than trusting the one from enrolment: a
  * passphrase change or a re-key since then replaced it. Keys already cached
@@ -106,32 +130,27 @@ export function forgetVaultKey(): void {
 export async function unlockWithPassphrase(
   api: ApiClient,
   passphrase: string,
-  kdfSalt: string,
-  enrolledWrappedKey: string | null,
+  creds: Credentials,
   persist?: boolean,
-): Promise<VaultRing> {
+): Promise<LockedRing> {
   const current = await api.vaultKey().catch(() => null);
-  const { vaultKey } = await unlockVault(
-    api,
-    passphrase,
-    kdfSalt,
-    current ? current.wrappedVaultKey : enrolledWrappedKey,
-  );
-  const epoch = current?.keyEpoch ?? 0;
-  const held = cachedRing();
-  const ring = held ? withKey(held, epoch, vaultKey) : ringOf(vaultKey, epoch);
-  cacheRing(ring, persist);
+  const { vaultKey } = await unlockVault(api, passphrase, { ...creds, ...current });
+  const epoch = current?.keyEpoch ?? creds.keyEpoch ?? 0;
+  const held = await cachedRing(creds);
+  const locked = await lockVaultKey(vaultKey, creds.kdfSalt);
+  const ring = held ? withKey(held, epoch, locked) : ringOf(locked, epoch);
+  await cacheRing(ring, creds, persist);
   return ring;
 }
 
 /** A key received on enrolment (invite, link): the only one this device holds. */
-export function cacheEnrolmentKey(
+export async function cacheEnrolmentKey(
   vaultKey: VaultKey,
-  keyEpoch: number | undefined,
+  creds: Pick<Credentials, "deviceId" | "kdfSalt" | "keyEpoch">,
   persist?: boolean,
-): VaultRing {
-  const ring = ringOf(vaultKey, keyEpoch ?? 0);
-  cacheRing(ring, persist);
+): Promise<LockedRing> {
+  const ring = ringOf(await lockVaultKey(vaultKey, creds.kdfSalt), creds.keyEpoch ?? 0);
+  await cacheRing(ring, creds, persist);
   return ring;
 }
 
@@ -188,22 +207,38 @@ async function forgetDeviceKey(deviceId: string): Promise<void> {
  * it missed. Returns the ring to use, cached. Throws NoSealedKeyError when a
  * re-key left this device out; a passphrase unlock is then the way back.
  *
+ * Once every tab has the new key the server's copy is deleted, so that a
+ * script that gets into the page later has none to open (decisions §20).
+ *
  * A browser without IndexedDB (some private modes) registers nothing and so
  * gets no sealed copy; it too falls back to the passphrase.
  */
 export async function syncRing(
   api: ApiClient,
-  deviceId: string,
-  ring: VaultRing,
-): Promise<VaultRing> {
+  { deviceId, userId, kdfSalt }: Pick<Credentials, "deviceId" | "userId" | "kdfSalt">,
+  ring: LockedRing,
+): Promise<LockedRing> {
   let keypair: DeviceKeypair | null = null;
   try {
     keypair = await deviceKeypair(deviceId);
-    await registerDeviceKey(api, keypair.publicKey);
+    await registerDeviceKey(api, keypair.publicKey, { account: userId, deviceId, ring });
   } catch (err) {
     if (keypair) throw err; // the network, not IndexedDB
   }
-  const next = await refreshVaultRing(api, keypair, deviceId, ring);
-  if (next !== ring) cacheRing(next);
+  const refresh = (held: LockedRing) =>
+    refreshVaultRing(api, keypair, deviceId, held, userId, keepLocked({ kdfSalt }), async (all) => {
+      await cacheRing(all, { deviceId });
+      return shareRing(all, deviceId).catch(() => false);
+    });
+  let next: LockedRing;
+  try {
+    next = await refresh(ring);
+  } catch (err) {
+    // Another tab may have collected it, and left it in this one's entry.
+    const stored = err instanceof NoSealedKeyError ? await loadRing() : null;
+    if (!stored || stored.current <= ring.current) throw err;
+    next = await refresh({ current: stored.current, keys: { ...ring.keys, ...stored.keys } });
+  }
+  if (next !== ring) await cacheRing(next, { deviceId });
   return next;
 }

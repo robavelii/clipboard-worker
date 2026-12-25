@@ -23,6 +23,8 @@ import {
   type SyncEvent,
 } from "@clipsync/protocol";
 import { peekClipHeader } from "@clipsync/crypto";
+import { noteCopy, trimDue, trimHistory } from "../history";
+import { accountLimit } from "../limits";
 import { deleteBlobs } from "../r2";
 import type { BlobRow } from "./blobs";
 import { requireDevice, type AuthVars } from "../auth";
@@ -32,6 +34,16 @@ import type { Plan } from "../plans";
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
+
+/** An HMAC in base64url is 43 characters; the server only needs an end to it. */
+const MAX_HASH_LENGTH = 128;
+
+/**
+ * How much longer an envelope that replaces a pinned clip's may be. The text
+ * is the same, so only its header differs. Unpinned clips are held to the
+ * plan's bytes instead (history.ts).
+ */
+const PINNED_GROWTH = 1024;
 
 type AppEnv = { Bindings: Env; Variables: AuthVars };
 
@@ -50,19 +62,16 @@ function parseCursor(raw: string | undefined): { createdAt: number; id: string }
 }
 
 /**
- * A clip envelope this device may store: legacy v1, or a v2 whose readable
- * header names this device and a text clip. The header is authenticated
+ * A clip envelope this device may store: a v2 whose readable header names
+ * this device and the clip's type. v1, which says neither, is only read back
+ * from rows stored before v2 (decisions §24). The header is authenticated
  * only to clients, but checking it here keeps an honest server's rows and
  * envelopes in agreement -- which is what clients hold them to.
  */
 function assertEnvelope(envelope: string, deviceId: string, type: ClipType): void {
-  // Legacy v1 has no header to check, and only ever held text.
-  if (envelope.startsWith("v1.") && type === "text") return;
   const header = peekClipHeader(envelope);
   if (!header) {
-    throw new HTTPException(400, {
-      message: type === "text" ? "envelope must be v1 or v2" : "image and file clips need a v2 envelope",
-    });
+    throw new HTTPException(400, { message: "a clip needs a v2 envelope" });
   }
   if (header.device !== deviceId || header.type !== type) {
     throw new HTTPException(400, {
@@ -157,7 +166,7 @@ export const clipRoutes = new Hono<AppEnv>()
 
   .use("*", requireDevice)
 
-  .post("/", async (c) => {
+  .post("/", accountLimit("clip"), async (c) => {
     const body = await c.req.json<CreateClipRequest>().catch(() => null);
     if (
       !body ||
@@ -169,6 +178,9 @@ export const clipRoutes = new Hono<AppEnv>()
       throw new HTTPException(400, {
         message: "envelope and contentHash are required",
       });
+    }
+    if (body.contentHash.length > MAX_HASH_LENGTH) {
+      throw new HTTPException(400, { message: `contentHash exceeds ${MAX_HASH_LENGTH} characters` });
     }
     if (body.envelope.length > MAX_ENVELOPE_BYTES) {
       throw new HTTPException(413, {
@@ -221,7 +233,10 @@ export const clipRoutes = new Hono<AppEnv>()
     // holding this content, so it lands only when the reads before it say it
     // should. The blob is adopted only if the clip was written: a stale epoch
     // leaves it free for the retry.
-    const [epochRead, existingRead, newestRead, inserted] = await c.env.DB.batch([
+    const { plan } = c.var.device;
+    const noted = noteCopy(c.env.DB, plan, userId);
+    const done = await c.env.DB.batch([
+      ...noted,
       c.env.DB.prepare("SELECT key_epoch FROM users WHERE id = ?").bind(userId),
       // Dedupe across the whole history, not just the newest clip.
       //
@@ -269,6 +284,12 @@ export const clipRoutes = new Hono<AppEnv>()
           ]
         : []),
     ]);
+    const [epochRead, existingRead, newestRead, inserted] = done.slice(noted.length);
+    if (noted.length && trimDue(done[0])) {
+      c.executionCtx.waitUntil(
+        trimHistory(c.env, userId, plan, now).catch((error: unknown) => console.error({ msg: "trimming history failed", error: String(error) })),
+      );
+    }
 
     const current = epochRead!.results[0] as { key_epoch: number } | undefined;
     if (current?.key_epoch !== keyEpoch) {
@@ -301,6 +322,10 @@ export const clipRoutes = new Hono<AppEnv>()
         createdAt: existing.created_at,
         deduped: true,
       });
+    }
+
+    if (existing.pinned && body.envelope.length > existing.envelope.length + PINNED_GROWTH) {
+      throw new HTTPException(413, { message: "this envelope is bigger than the pinned clip it repeats" });
     }
 
     const bumpedAt = now;
@@ -435,7 +460,8 @@ export const clipRoutes = new Hono<AppEnv>()
         !CLIP_TYPES.includes(peekClipHeader(item.envelope)?.type as ClipType) ||
         item.envelope.length > MAX_ENVELOPE_BYTES ||
         typeof item.contentHash !== "string" ||
-        !item.contentHash
+        !item.contentHash ||
+        item.contentHash.length > MAX_HASH_LENGTH
       ) {
         throw new HTTPException(400, {
           message: "each item needs id, fromEpoch, a v2 envelope and contentHash",
@@ -459,6 +485,7 @@ export const clipRoutes = new Hono<AppEnv>()
           `UPDATE clips SET envelope = ?, content_hash = ?, key_epoch = ?
             WHERE id = ? AND user_id = ? AND key_epoch = ? AND key_epoch < ?
               AND device_id = ? AND type = ?
+              AND (pinned = 0 OR LENGTH(envelope) + ? >= ?)
               AND (SELECT key_epoch FROM users WHERE id = ?) = ?`,
         ).bind(
           item.envelope,
@@ -470,6 +497,8 @@ export const clipRoutes = new Hono<AppEnv>()
           epoch,
           peekClipHeader(item.envelope)!.device,
           peekClipHeader(item.envelope)!.type,
+          PINNED_GROWTH,
+          item.envelope.length,
           userId,
           epoch,
         ),
@@ -516,7 +545,8 @@ export const clipRoutes = new Hono<AppEnv>()
   /**
    * Pinned clips survive the expiry cron. A plan with `maxPins` caps how many
    * may be pinned at once, counted in the same statement, so two pins at once
-   * cannot both take the last place. Unpinning, or pinning a clip that is
+   * cannot both take the last place. Pins are also held to the plan's clips
+   * and bytes, or pinning would be a way around those. Unpinning, or pinning a clip that is
    * already pinned, is never refused.
    */
   .post("/:id/pin", async (c) => {
@@ -526,13 +556,17 @@ export const clipRoutes = new Hono<AppEnv>()
       .catch(() => ({}) as { pinned?: boolean });
     const pinned = body.pinned !== false;
     const { plan, userId } = c.var.device;
+    const caps = [plan.maxPins, plan.maxClips].filter((n) => n !== null);
+    const maxPins = caps.length ? Math.min(...caps) : null;
 
     const res = await c.env.DB.prepare(
       `UPDATE clips SET pinned = ?1,
               expires_at = CASE WHEN ?1 THEN NULL WHEN type = 'text' THEN ?2 ELSE ?3 END
         WHERE id = ?4 AND user_id = ?5
-          AND (?1 = 0 OR pinned = 1 OR ?6 IS NULL
-               OR (SELECT COUNT(*) FROM clips WHERE user_id = ?5 AND pinned = 1) < ?6)`,
+          AND (?1 = 0 OR pinned = 1
+               OR ((?6 IS NULL OR (SELECT COUNT(*) FROM clips WHERE user_id = ?5 AND pinned = 1) < ?6)
+                   AND (?7 IS NULL OR LENGTH(envelope) + (SELECT COALESCE(SUM(LENGTH(p.envelope)), 0) FROM clips p
+                                                           WHERE p.user_id = ?5 AND p.pinned = 1) <= ?7)))`,
     )
       .bind(
         pinned ? 1 : 0,
@@ -540,17 +574,24 @@ export const clipRoutes = new Hono<AppEnv>()
         expiryFor(plan, "file", Date.now()),
         id,
         userId,
-        plan.maxPins,
+        maxPins,
+        plan.clipBytes,
       )
       .run();
 
     if (!res.meta.changes) {
-      const exists = await c.env.DB.prepare("SELECT 1 AS ok FROM clips WHERE id = ? AND user_id = ?")
+      const found = await c.env.DB.prepare(
+        `SELECT (SELECT COUNT(*) FROM clips WHERE user_id = ?2 AND pinned = 1) AS pins
+           FROM clips WHERE id = ?1 AND user_id = ?2`,
+      )
         .bind(id, userId)
-        .first();
-      if (!exists) throw new HTTPException(404, { message: "clip not found" });
+        .first<{ pins: number }>();
+      if (!found) throw new HTTPException(404, { message: "clip not found" });
       throw new HTTPException(403, {
-        message: `this account's plan keeps ${plan.maxPins} pinned clips -- unpin one first`,
+        message:
+          maxPins !== null && found.pins >= maxPins
+            ? `this account's plan keeps ${maxPins} pinned clips -- unpin one first`
+            : "this account's pinned clips are as big as its plan allows -- unpin one first",
       });
     }
 

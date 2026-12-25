@@ -4,6 +4,7 @@
  * same runtime and schema as production, without a separate dev server.
  */
 
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { defineConfig } from "vitest/config";
 import {
@@ -28,6 +29,8 @@ export default defineConfig(async () => {
           compatibilityDate: "2026-08-22",
           bindings: {
             ADMIN_SECRET: "test-admin-secret",
+            // What protects passphrases at rest (decisions §64); made for the run.
+            AT_REST_KEY: randomBytes(32).toString("base64url"),
             TEST_MIGRATIONS: migrations,
             // Small, so tests can reach them: 3 MiB of storage, and a few
             // dozen operations a month.
@@ -43,6 +46,8 @@ export default defineConfig(async () => {
         },
       }),
     ],
+    // See the file: workerd can't run the real one.
+    resolve: { alias: { "hash-wasm": path.join(import.meta.dirname, "test/hash-wasm.ts") } },
     test: {
       include: ["test/**/*.test.ts"],
       setupFiles: ["./test/apply-migrations.ts"],

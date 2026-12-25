@@ -27,6 +27,9 @@ export function assertPlatform(value: unknown): Platform {
   return PLATFORMS.includes(value as Platform) ? (value as Platform) : "other";
 }
 
+/** Controls, and marks that reverse the text after them: no name needs one. */
+const UNPRINTABLE = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
+
 export function assertDeviceName(value: unknown): string {
   const name = typeof value === "string" ? value.trim() : "";
   if (!name || name.length > 64) {
@@ -34,8 +37,22 @@ export function assertDeviceName(value: unknown): string {
       message: "deviceName must be 1-64 characters",
     });
   }
+  if (UNPRINTABLE.test(name)) {
+    throw new HTTPException(400, { message: "deviceName must be plain text on one line" });
+  }
   return name;
 }
+
+/** SQL: whether the plan of the account bound as ?2 has room for one more device. */
+export const ROOM_FOR_DEVICE = `(
+  (SELECT p.max_devices FROM users u JOIN plans p ON p.name = u.plan WHERE u.id = ?2) IS NULL
+  OR (SELECT COUNT(*) FROM devices WHERE user_id = ?2 AND revoked_at IS NULL)
+     < (SELECT p.max_devices FROM users u JOIN plans p ON p.name = u.plan WHERE u.id = ?2))`;
+
+export const noRoom = () =>
+  new HTTPException(403, {
+    message: "this account's plan has no room for another device -- revoke one first (clipsync devices --revoke)",
+  });
 
 /** Issue a device row plus its one-time token. */
 export async function createDevice(
@@ -51,18 +68,11 @@ export async function createDevice(
   const inserted = await db
     .prepare(
       `INSERT INTO devices (id, user_id, name, platform, token_hash, created_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6
-        WHERE (SELECT p.max_devices FROM users u JOIN plans p ON p.name = u.plan WHERE u.id = ?2) IS NULL
-           OR (SELECT COUNT(*) FROM devices WHERE user_id = ?2 AND revoked_at IS NULL)
-              < (SELECT p.max_devices FROM users u JOIN plans p ON p.name = u.plan WHERE u.id = ?2)`,
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE ${ROOM_FOR_DEVICE}`,
     )
     .bind(deviceId, userId, name, platform, await sha256(token), Date.now())
     .run();
-  if (!inserted.meta.changes) {
-    throw new HTTPException(403, {
-      message: "this account's plan has no room for another device -- revoke one first (clipsync devices --revoke)",
-    });
-  }
+  if (!inserted.meta.changes) throw noRoom();
   return { deviceId, token };
 }
 
@@ -92,7 +102,7 @@ export const authRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const name = assertDeviceName(body.deviceName);
     const platform = assertPlatform(body.platform);
 
-    let user = await adminUser(c.env.DB);
+    let user = await adminUser(c.env);
     const createdAccount = !user;
     if (!user) {
       // Generated once, never rotated: rotating it would orphan every clip
@@ -104,7 +114,7 @@ export const authRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       )
         .bind(newId("usr"), randomSalt(), Date.now())
         .run();
-      user = await adminUser(c.env.DB);
+      user = await adminUser(c.env);
       if (!user) throw new HTTPException(500, { message: "could not create the account" });
     }
 
@@ -120,6 +130,7 @@ export const authRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       deviceId,
       token,
       kdfSalt: user.kdf_salt,
+      kdf: user.kdf,
       wrappedVaultKey: user.wrapped_vault_key,
       createdAccount,
       keyEpoch: user.key_epoch,
@@ -128,7 +139,7 @@ export const authRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
 
   .get("/me", requireDevice, async (c) => {
     const device = c.var.device;
-    const user = await getUserById(c.env.DB, device.userId);
+    const user = await getUserById(c.env, device.userId);
     if (!user) throw new HTTPException(500, { message: "account missing" });
 
     return c.json<WhoAmI>({
@@ -138,6 +149,7 @@ export const authRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       deviceName: device.deviceName,
       platform: assertPlatform(device.platform),
       kdfSalt: user.kdf_salt,
+      kdf: user.kdf,
       wrappedVaultKey: user.wrapped_vault_key,
       keyEpoch: user.key_epoch,
     });

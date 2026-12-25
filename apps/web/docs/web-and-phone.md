@@ -12,14 +12,18 @@ as an app.
 ## Unlocking
 
 A browser stays one of your devices until you sign it out, but it holds the
-vault key only for as long as the tab is open. Closing the tab, or **Lock**,
-forgets the key; the passphrase opens it again. That holds for a browser that
+keys to your clips only for as long as the tab is open. Closing the tab, or
+**Lock**, forgets them; the passphrase opens ClipSync again. That holds for a browser that
 joined by QR too: it never learned the passphrase, but it is still the
 account's.
 
-On a phone, **Settings → Security → Keep unlocked** keeps the key in the
-browser's storage, so the share sheet works without the passphrase. The trade:
+**Settings → Security → Stay open after the tab closes** keeps the keys in the
+browser, so the share sheet on a phone works without the passphrase. The trade:
 anyone who can open that browser can read your clipboard.
+
+Adding a device, or approving one, asks for the passphrase even while ClipSync
+is open. The browser [can't read out its own keys](security.md#the-web-app), so
+it can't hand them on without it.
 
 ## The history
 
@@ -95,7 +99,7 @@ it on the phone's clipboard, images included. Other files can be downloaded.
 | Section | What's there |
 | --- | --- |
 | Devices | list, rename, revoke, then re-key |
-| Security | change the passphrase, the recovery key, keep unlocked, re-key |
+| Security | change the passphrase, the recovery key, stay open after the tab closes, re-key |
 | Account | email address, export everything, delete the account |
 | Plan | your limits and how much of each you've used |
 

@@ -39,6 +39,10 @@ describe("the operator's passphrase reset", () => {
   it("re-wraps the same vault key under a new passphrase; the old one stops working", async () => {
     const { email, pass, client, credentials, vaultKey } = await newAccount();
     const fresh = passphrase();
+    // Someone who forgot it has usually guessed until sign-in stopped them.
+    for (let i = 0; i < 11; i++) {
+      await api("/api/signin", { method: "POST", body: { email, authProof: "wrong", deviceName: "phone", platform: "other" } });
+    }
 
     await resetPassphraseAsAdmin(client, {
       adminSecret: ADMIN_SECRET,

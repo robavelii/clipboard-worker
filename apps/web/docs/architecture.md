@@ -65,8 +65,8 @@ a size. Deleting or expiring the clip deletes the chunks.
 ## Keys
 
 ```
-passphrase ──PBKDF2, 600k──► master ──HKDF──► key-encryption key ──wraps──► vault key (random)
-                                     └─HKDF──► passphrase proof (the server keeps its SHA-256)
+passphrase ──slow KDF, salt──► master ──HKDF──► key-encryption key ──wraps──► vault key (random)
+                                      └─HKDF──► passphrase proof (the server keeps its SHA-256)
 
 vault key ──HKDF──► AES-GCM-256    clip envelopes
           ──HKDF──► HMAC-SHA256    dedupe tags
@@ -82,9 +82,9 @@ The [security model](security.md) has the detail.
 
 Every way of joining ends with a device holding a bearer token (stored on the
 server as a digest) and the vault key. The two QR flows move the vault key
-without the passphrase: an **invite** seals it under a secret that exists only
+without giving the new device the passphrase: an **invite** seals it under a secret that exists only
 in the QR, and a **link** seals it to a throwaway key the joining device shows,
-checked by a six-digit fingerprint. Both secrets travel in the URL's fragment,
+together with a secret in its link, checked by a twelve-digit fingerprint. Both secrets travel in the URL's fragment,
 which a browser never sends to a server.
 
 ## The web app's origin
@@ -92,7 +92,7 @@ which a browser never sends to a server.
 The web app is served from the API's own origin, so there is no cross-origin
 access to configure and none to get wrong. Its pages carry a strict Content
 Security Policy: scripts and styles from this origin only, nothing inline, no
-framing. A page that can hold the vault key must not be able to run injected
+framing. A page that can open the vault must not be able to run injected
 script. These docs follow the same policy.
 
 ## Repository layout

@@ -41,14 +41,26 @@ its own inside the server's budgets. A plan can limit:
 | How long unpinned images and files are kept | `file_ttl_days` (default 7) |
 | Whether files other than images sync | `files` |
 | Pinned clips at once | `max_pins` |
+| Clips kept, not counting pins | `max_clips` |
+| Bytes of clip text kept, encrypted, not counting pins | `clip_bytes` |
 | Bytes of files held | `storage_bytes` |
 | Uploads and downloads a month | `class_a`, `class_b` |
 
 An empty column means no limit of the plan's own. A server starts with
 `unlimited`, which sets none, and `free`. New signups get the plan named by
-`SIGNUP_PLAN` (`CLIPSYNC_SIGNUP_PLAN` for `clipsync serve`). The hosted
-service at [clip.rfh.et](https://clip.rfh.et) sets its own numbers; its
-[pricing page](https://clip.rfh.et/pricing) lists them.
+`SIGNUP_PLAN` (`CLIPSYNC_SIGNUP_PLAN` for `clipsync serve`). `free` starts as:
+
+| | `free` |
+| --- | --- |
+| Devices | 3 |
+| Unpinned text, images and files kept | 7 days |
+| Files other than images | not synced |
+| Images held | 50 MB |
+| Clips kept, not counting pins | 5,000, and 25 MB of text |
+| Uploads and downloads a month | 2,000 and 20,000 |
+
+An operator can change these, so a server's own numbers are the ones in
+**Settings → Plan**.
 
 A clip keeps the expiry it was written with: moving to another plan changes
 how long new clips live, not old ones. Pinned clips never expire, which is
@@ -58,6 +70,14 @@ join until one is removed.
 
 **Settings → Plan** in the web app shows yours, with how much of each you have
 used this month. `clipsync status` shows the server's budgets.
+
+Past `max_clips` or `clip_bytes`, an account's own oldest unpinned clips are
+deleted. They are counted every 50 copies, so there can be a few more for a
+while. Pinned clips stay, but have to fit the same two numbers on their own:
+past them, a new pin is refused.
+
+An account can write 120 clips a minute, from all its devices together. Past
+that the server answers 429, and the agent tries again by itself.
 
 When an account is at its storage limit, its own oldest unpinned files are
 deleted to make room for a new one. One account's upload never removes another
