@@ -2550,6 +2550,34 @@ size.
 The web app has no button to copy the suggestion. On a computer running the
 agent, it would be synced to every device and kept in history.
 
+## 69. The live web app is compared with its source
+
+The server is trusted with nothing readable, except that it serves the web
+app, and that holds the vault keys. Nothing the server sends can prove the
+server honest, so the check comes from outside: `web-check.yml` builds the
+commit each site was last deployed from and compares every file, both
+installers and the Content-Security-Policy with what the site serves.
+
+**Rebuilt, not a published list of hashes.** Vite's build gives the same bytes
+each time, so the source is the list, and anyone can run
+`scripts/check-web.mjs` without trusting a file we uploaded. A build that
+stops being reproducible fails the check, which is the right time to know.
+
+**On GitHub's schedule.** A check run by the Worker would be answered by
+whoever changed the Worker. A failure is an ordinary failed run, which GitHub
+mails to the owner.
+
+**What it can't see.** A server that answers GitHub's machines honestly and
+one person otherwise passes. That needs the app to arrive some other way, as
+the desktop agent does.
+
+**Cloudflare's bot protection gets in the way twice.** It turns GitHub's
+machines away, which fails the check, since a watcher that can't see must not
+say all is well. And it adds an inline script to every page. The policy
+allows no inline script, so that one never runs, and the check lets it pass
+only under exactly our policy. Bot Fight Mode can't be skipped for one
+hostname, so it has to be off for the zone.
+
 ## 70. Enrolling a machine again replaces its device
 
 Signing in, linking or pairing on a machine that was enrolled already wrote a
