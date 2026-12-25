@@ -138,14 +138,15 @@ const imageTag = (sha256: string) => `img:${sha256}`;
  * Echo-guard tag for a copy of files with no text beside it (Windows
  * Explorer): the paths, sizes and times, so the same copy is sent once.
  */
-async function filesTag(paths: string[]): Promise<string> {
+export async function filesTag(paths: string[]): Promise<string> {
   const seen = await Promise.all(
     paths.map(async (path) => {
       // Real paths: macOS hands /var/... back as /private/var/..., and a
       // file this agent put on the clipboard must read back as the same.
       const real = await realpath(path).catch(() => path);
       const info = await stat(real).catch(() => null);
-      return [real, info?.size ?? null, info?.mtimeMs ?? null];
+      // Either spelling of an accented name: macOS may hand back the other.
+      return [real.normalize("NFC"), info?.size ?? null, info?.mtimeMs ?? null];
     }),
   );
   return `files:${await sha256Hex(new TextEncoder().encode(JSON.stringify(seen)))}`;
@@ -331,7 +332,7 @@ export class Daemon {
       if (!this.options.pushCurrent) this.lastHandled = hash;
       else if (await this.maySend(hash, this.applied, current)) await this.push(current, hash);
     } else {
-      const files = await this.readFilesWithoutText();
+      const files = await this.readFiles();
       const image = files.length ? null : await this.readImage();
       if (files.length) this.lastHandled = await filesTag(files);
       else if (image) this.lastHandled = imageTag(await sha256Hex(image.bytes));
@@ -448,11 +449,6 @@ export class Daemon {
       paths.map((path) => stat(path).then(() => true, (err) => err.code === "EACCES" || err.code === "EPERM")),
     );
     return paths.filter((_, i) => found[i]);
-  }
-
-  /** Files on a clipboard that holds no text, where a file copy can. */
-  private async readFilesWithoutText(): Promise<string[]> {
-    return this.clipboard.filesOfferText ? [] : this.readFiles();
   }
 
   private async readImage(): Promise<ClipboardImage | null> {
@@ -610,7 +606,7 @@ export class Daemon {
 
   /**
    * poll() for a clipboard with no text: copied files (Windows Explorer
-   * offers no text for them), else an image, keyed by digest.
+   * and some macOS apps offer no text for them), else an image, keyed by digest.
    */
   private async pollBinary(generation: number, afterChange: boolean): Promise<void> {
     // Something already seen once is read again on the very next poll: that
@@ -620,7 +616,7 @@ export class Daemon {
     const settling = this.candidate !== null && isDigestTag(this.candidate);
     if (!afterChange && ++this.imageTick % IMAGE_POLL_EVERY !== 0 && !settling) return;
 
-    const files = await this.readFilesWithoutText();
+    const files = await this.readFiles();
     if (generation !== this.applied) return;
     if (files.length) {
       const tag = await filesTag(files);

@@ -1,6 +1,7 @@
 /**
- * A clipboard backend that takes copied text for a file, as macOS's
- * AppleScript did: the text is still sent (decisions §28).
+ * Telling copied files from copied text (decisions §28): a backend that takes
+ * text for a file, as macOS's AppleScript did, and an app that copies a file
+ * without its name as text beside it.
  */
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -21,7 +22,7 @@ vi.mock("@clipsync/client/files", async (original) => ({
   },
 }));
 vi.stubGlobal("__CLIPSYNC_BUILD__", "test");
-const { Daemon } = await import("../src/daemon");
+const { Daemon, filesTag } = await import("../src/daemon");
 
 let sent: string[];
 
@@ -41,6 +42,7 @@ async function daemon(text: string, files: string[]) {
     ring: ReturnType<typeof ringOf>;
     keys: Awaited<ReturnType<typeof ringKeysFrom>>;
     clipboard: ClipboardBackend;
+    receivedTag: string | null;
     api: unknown;
     poll(afterChange?: boolean): Promise<void>;
   };
@@ -48,7 +50,6 @@ async function daemon(text: string, files: string[]) {
   d.keys = await ringKeysFrom(d.ring, salt);
   d.clipboard = {
     name: "stand-in",
-    filesOfferText: true,
     read: async () => text,
     write: async () => undefined,
     readFiles: async () => files,
@@ -84,6 +85,29 @@ it("still sends a copied file as a file, not its name", async () => {
   await (await daemon("notes.txt", [file])).poll(true);
   expect(uploads).toEqual(["notes.txt"]);
   expect(sent).toEqual([]);
+});
+
+it("sends a copied file that came without any text", async () => {
+  const file = join(folder(), "report.pdf");
+  writeFileSync(file, "hello");
+  await (await daemon("", [file])).poll(true);
+  expect(uploads).toEqual(["report.pdf"]);
+  expect(sent).toEqual([]);
+});
+
+it("doesn't send back a file it received, which has no text beside it", async () => {
+  const file = join(folder(), "report.pdf");
+  writeFileSync(file, "hello");
+  const d = await daemon("", [file]);
+  d.receivedTag = await filesTag([file]);
+  await d.poll(true);
+  expect(uploads).toEqual([]);
+});
+
+// macOS can hand an accented name back decomposed: é as e and an accent.
+it("knows a file by either spelling of its name", async () => {
+  const file = join(folder(), "café.pdf");
+  expect(await filesTag([file.normalize("NFD")])).toBe(await filesTag([file.normalize("NFC")]));
 });
 
 // macOS refuses the agent some folders until it is allowed in.

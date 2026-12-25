@@ -8,8 +8,11 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { detectClipboard, type ClipboardBackend } from "../src/clipboard";
+
+vi.stubGlobal("__CLIPSYNC_BUILD__", "test");
+const { filesTag } = await import("../src/daemon");
 
 const hasXclip = (() => {
   if (process.platform !== "linux" || !process.env.DISPLAY) return false;
@@ -87,6 +90,13 @@ describe.skipIf(!native)("this machine's clipboard", () => {
       expect(await Promise.all(files.map((f) => realpath(f))), `round ${round}`).toEqual([file]);
     }
   }, 120_000);
+
+  it("knows a file it put there, whatever its name", async () => {
+    const named = join(await mkdtemp(join(tmpdir(), "clipsync-native-")), "café ሰላም.txt");
+    await writeFile(named, "hello");
+    await clipboard.writeFilePath!(named);
+    expect(await filesTag(await clipboard.readFiles!())).toBe(await filesTag([named]));
+  }, 60_000);
 
   it("knows a copy marked secret from an ordinary one", async () => {
     copyMarked();
