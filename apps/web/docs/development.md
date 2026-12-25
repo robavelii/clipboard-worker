@@ -47,10 +47,10 @@ port 8787.
 
 | Command | Runs |
 | --- | --- |
-| `npm test` | unit tests: crypto, the Worker (in workerd), the agent, the Node server |
+| `npm test` | unit tests: crypto, the Worker (in workerd), the agent, the Node server, the web app |
 | `npm test -w @clipsync/crypto -- test/link.test.ts` | one file |
 | `npm test -w @clipsync/crypto -- -t "wrong passphrase"` | one test by name |
-| `npm run e2e` | about a hundred end-to-end checks against a running server |
+| `npm run e2e` | about 140 end-to-end checks against a running server |
 
 The end-to-end suite stands in for several devices with real cryptography and
 WebSockets: enrolment of every kind, live delivery, revocation, re-keying, files,
@@ -83,8 +83,10 @@ same on GitHub.
 ## Releases
 
 Pushing a `v*` tag builds the five standalone binaries on their own platforms,
-runs each one, and publishes them with `SHA256SUMS` to a GitHub Release, then
-publishes the Docker image. Pull requests that touch the agent build them too,
+runs each one, signs their `SHA256SUMS`, records which commit and workflow made
+each file, and publishes them to a GitHub Release. The Docker image is published
+once all five have built. A fork that publishes releases needs
+[a signing key of its own](https://github.com/robavelii/clipboard-worker/blob/main/docs/decisions.md#34-agents-update-themselves-from-releases-the-server-cannot-choose). Pull requests that touch the agent build them too,
 without publishing. Every push to `main` that passes CI deploys the Worker.
 
 ## Design notes

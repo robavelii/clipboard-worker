@@ -15,8 +15,8 @@ plaintext, but it never decrypts anything either. Treat the wire types in
 
 - JSON bodies, `content-type: application/json`.
 - **Authentication:** `Authorization: Bearer <device token>`. Endpoints marked
-  *open* below need none. The server stores tokens as SHA-256
-  digests ([one exception](security.md#tokens)).
+  *open* below need none. The server stores [tokens](security.md#tokens)
+  as SHA-256 digests.
 - **Errors** are JSON with a status: 400 bad input, 401 no or revoked token,
   403 wrong secret or proof, 404 not found, 409 conflict, 413 too large, 426
   agent too old, 429 rate limited or over budget, 503 not available here (for
@@ -44,7 +44,7 @@ plaintext, but it never decrypts anything either. Treat the wire types in
 | POST | `/api/signup/email` | *open.* mail a six-digit code to an address, ten a day at most |
 | POST | `/api/signup/invites` | *open, admin secret.* mint a signup invite |
 | POST | `/api/signup` | *open.* make an account with a code or an invite |
-| POST | `/api/signin/salt` | *open.* the salt to derive an address's proof |
+| POST | `/api/signin/salt` | *open.* the salt and key derivation function for an address's proof |
 | POST | `/api/signin` | *open.* enrol a device with email and the passphrase's proof |
 | GET | `/api/account/plan` | the account's plan and usage |
 | POST | `/api/account/email/code` | mail a code to a new address |
@@ -58,10 +58,10 @@ plaintext, but it never decrypts anything either. Treat the wire types in
 
 | Method | Path | |
 | --- | --- | --- |
-| GET | `/api/vault/key` | the salt, the wrapped vault key and the key epoch |
+| GET | `/api/vault/key` | the salt, the key derivation function, the wrapped vault key and the key epoch |
 | PUT | `/api/vault/key` | replace the wrapped key: needs the current passphrase's proof |
 | POST | `/api/vault/auth` | register a passphrase proof (older accounts; first one wins) |
-| POST | `/api/vault/rotate` | re-key: new epoch, new wrapped key, a sealed copy per device |
+| POST | `/api/vault/rotate` | re-key: new epoch, new wrapped key, a sealed copy per device (`d2.`; one made the older way is refused with 400) |
 | GET | `/api/vault/sealed` | this device's sealed copies of newer keys |
 | DELETE | `/api/vault/sealed?through=<epoch>` | delete them, up to that epoch, once stored |
 

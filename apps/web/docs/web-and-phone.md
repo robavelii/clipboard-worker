@@ -99,7 +99,7 @@ it on the phone's clipboard, images included. Other files can be downloaded.
 | Section | What's there |
 | --- | --- |
 | Devices | list, rename, revoke, then re-key |
-| Security | change the passphrase, the recovery key, keep unlocked, re-key |
+| Security | change the passphrase, the recovery key, stay open after the tab closes, re-key |
 | Account | email address, export everything, delete the account |
 | Plan | your limits and how much of each you've used |
 

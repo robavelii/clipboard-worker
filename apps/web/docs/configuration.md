@@ -46,6 +46,7 @@ or your user environment on Windows.
 
 | Variable | Does |
 | --- | --- |
+| `CLIPSYNC_URL` | your own server, instead of `https://clip.rfh.et` |
 | `CLIPSYNC_VERSION` | install this release tag, not the newest |
 | `CLIPSYNC_LINK=0` | skip `clipsync link`; enrol later |
 | `CLIPSYNC_DOWNLOAD_BASE` | download from a mirror of the release files |

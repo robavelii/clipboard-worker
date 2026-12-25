@@ -879,7 +879,7 @@ against a corrupt download, not a compromised release. Agents check a
 signature of ours before they update (§34); the systems themselves still see
 unsigned programs.
 
-**Attested, since v0.9.0.** The release workflow records in GitHub's public
+**Attested, since v0.10.0.** The release workflow records in GitHub's public
 attestation log which commit and workflow made each file and the image, so
 `gh attestation verify` catches one swapped after it was built. There is no
 key to keep. It is for people to check: neither installer has the GitHub CLI
@@ -2086,7 +2086,8 @@ So the hosted service moved to a private repository,
 `robavelii/clipsync-cloud`, which builds on this one as a git submodule.
 This repository stays the whole product under the AGPL-3.0; the private one
 adds billing, the free and pro plan rows, production `wrangler.jsonc`, the
-pricing and policy pages, and the production deploy.
+pricing and policy pages, and the production deploy. Until that deploy takes
+over, this repository's CI still deploys clip.rfh.et (§30), without them.
 
 Choices:
 - **No plugin system.** The private Worker entry imports `app` and adds its

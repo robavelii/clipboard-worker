@@ -25,8 +25,8 @@ the server, Cloudflare included, stores and relays bytes they cannot read.
 - **A phone that joins by scanning a QR code.** It installs as an app, with a
   share sheet on Android and one-tap copy of the latest clip.
 - **History** in the web app, on the command line and in a tray panel: search,
-  pin, open links, keyboard shortcuts. Text is forgotten after 30 days and files
-  after 7, unless pinned.
+  pin, open links, keyboard shortcuts. Unless pinned, text is
+  forgotten after 30 days (7 on the free plan) and files after 7.
 - **Recovery without a back door.** A recovery key you keep, re-keying after a
   lost device, and export and account deletion.
 - **Run it anywhere.** The hosted service, your own Cloudflare account, or one
@@ -48,7 +48,8 @@ irm https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/in
 
 The installer checks the download against the release's checksums, shows a
 code to approve from a device you already use, and starts the agent at every
-login. To add a phone, choose **Add device** in the web app and scan the QR.
+login. From then on the agent updates itself, and installs only releases signed
+with ClipSync's key. To add a phone, choose **Add device** in the web app and scan the QR.
 
 Full walkthrough: [Quick start](apps/web/docs/quickstart.md).
 
@@ -97,7 +98,7 @@ npm run typecheck
 npm test
 cp apps/worker/.dev.vars.example apps/worker/.dev.vars && npm run db:migrate:local
 npm run dev            # API, web app and docs on http://127.0.0.1:8787
-npm run e2e            # about a hundred end-to-end checks against it
+npm run e2e            # about 140 end-to-end checks against it
 ```
 
 ```
