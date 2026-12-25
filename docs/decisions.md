@@ -821,9 +821,10 @@ any copied image. Other files wait in history: putting a file on a
 clipboard means writing it somewhere first, and a download nobody asked for
 is not a paste. Windows Explorer offers no text for a file copy, so a
 clipboard with no text is asked for files before images. The echo tag is a
-digest of the paths, sizes and times, so the same copy is sent once. Finder
-always offers text (the names), so macOS skips that check and its
-`osascript` process.
+digest of the paths, sizes and times, so the same copy is sent once. macOS
+asks too: Finder offers the names as text, but other apps need not. It used
+to skip the question to save an `osascript` process, and lost those copies.
+With change events (§36) that is one process per copy without text.
 
 **Images keep their type.** A JPEG is uploaded as a JPEG and written back
 as `image/jpeg`, rather than converted. Converting needs an image library,

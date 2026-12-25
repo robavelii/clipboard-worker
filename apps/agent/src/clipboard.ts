@@ -50,12 +50,6 @@ export interface ClipboardBackend {
    */
   readFiles?(): Promise<string[]>;
   /**
-   * Whether a copy of files always offers text too (Finder: their names), so
-   * a clipboard without text need not be asked for files -- worth knowing
-   * where asking means starting a process.
-   */
-  readonly filesOfferText?: boolean;
-  /**
    * Whether the app that made this copy marked it secret, as password
    * managers do (decisions §55). Rejects when that cannot be told.
    */
@@ -593,9 +587,8 @@ export const macos: ClipboardBackend = {
     }
     return answer === "secret";
   },
-  filesOfferText: true,
-  // A Finder copy reads as text as the bare file name; the file URLs behind
-  // it, one per copied file, come from NSPasteboard.
+  // A Finder copy reads as text as the bare file name, and some apps offer
+  // no text at all; the file URLs, one per copied file, come from NSPasteboard.
   async readFiles() {
     const { code, stdout } = await run("osascript", ["-l", "JavaScript", "-e", MACOS_READ_FILES], {
       timeoutMs: READ_TIMEOUT_MS,
