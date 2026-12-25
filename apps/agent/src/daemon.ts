@@ -443,7 +443,10 @@ export class Daemon {
       if (this.options.verbose) log("clipboard file read failed:", err);
       return [];
     }
-    const found = await Promise.all(paths.map((path) => stat(path).then(() => true, () => false)));
+    // One the agent isn't allowed to look at is still a file.
+    const found = await Promise.all(
+      paths.map((path) => stat(path).then(() => true, (err) => err.code === "EACCES" || err.code === "EPERM")),
+    );
     return paths.filter((_, i) => found[i]);
   }
 
