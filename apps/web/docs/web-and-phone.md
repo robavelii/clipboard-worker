@@ -101,7 +101,7 @@ it on the phone's clipboard, images included. Other files can be downloaded.
 | Devices | list, rename, revoke, then re-key |
 | Security | change the passphrase, the recovery key, stay open after the tab closes, re-key |
 | Account | email address, export everything, delete the account |
-| Plan | your limits and how much of each you've used |
+| Plan & usage | your limits and how much of each you've used; on a server that sells plans, upgrading and billing |
 
 Each runs the same code the CLI does.
 
