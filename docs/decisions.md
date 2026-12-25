@@ -2579,3 +2579,22 @@ note saying so. Someone moving between accounts asked for a new sign-in here,
 not for a sign-out there. The tray panel's own credentials are dropped in that
 case, because it checks only which server they are for, and would go on showing
 the first account.
+
+## 71. A server that sells plans adds its own billing
+
+Settings can offer a plan, but nothing in this repository sells one. The web
+app asks `GET /api/billing`. A server built from this repository has no such
+route, so it answers 404 and the app shows nothing. One that sells plans adds
+the route (§54), and answers with what the account can buy, what it has bought,
+and where to manage it (`AccountBilling` in the protocol).
+
+- **The server's words, not ours.** Names and prices come from the server, so
+  no provider, currency or price is written into the app.
+- **Paying happens on another origin.** The app only sends the browser to the
+  address `POST /api/billing/checkout` gives it. A checkout's script on the
+  app's own origin could read the vault key kept there (§20), and would need
+  the CSP opened for it. The server has to put its payment page elsewhere.
+- **Coming back proves nothing.** The payment page returns people to
+  `/settings/plan?paid=<kind>`. That only makes the app look again for a
+  minute; the plan changes when the server hears from the payment service.
+  Until then it offers nothing, so nobody pays twice for being quick.

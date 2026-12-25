@@ -8,6 +8,7 @@
 import { AGENT_VERSION_HEADER } from "@clipsync/protocol";
 import type {
   SignupInfo,
+  AccountBilling,
   AccountPlan,
   AdminPassphraseResetRequest,
   RenameDeviceRequest,
@@ -34,6 +35,8 @@ import type {
   ClaimVaultAuthRequest,
   ClaimVaultAuthResponse,
   PutVaultKeyRequest,
+  CheckoutRequest,
+  CheckoutResponse,
   ClaimInviteResponse,
   CreateInviteRequest,
   CreateInviteResponse,
@@ -274,6 +277,21 @@ export class ApiClient {
   /** This account's plan and device count (decisions §44). */
   accountPlan(): Promise<AccountPlan> {
     return this.request("/api/account/plan");
+  }
+
+  /** What this account can buy and has bought; null on a server without billing (decisions §71). */
+  async billing(): Promise<AccountBilling | null> {
+    try {
+      return await this.request<AccountBilling>("/api/billing");
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /** Start buying an offer; the answer is the page to pay on. */
+  checkout(offer: string): Promise<CheckoutResponse> {
+    return this.request("/api/billing/checkout", { method: "POST", body: JSON.stringify({ offer } satisfies CheckoutRequest) });
   }
 
   /** Sign another device out, with the passphrase's proof (decisions §65). See `revokeWithPassphrase`. */
