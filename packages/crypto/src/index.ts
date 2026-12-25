@@ -15,8 +15,8 @@
  *        |--HKDF("enc")-----> AES-GCM-256 key
  *        `--HKDF("dedupe")--> HMAC-SHA256 key
  *
- * The KDF is per account: PBKDF2 at 600k iterations, or Argon2id (see
- * {@link ARGON2ID}).
+ * The KDF is per account: Argon2id, or PBKDF2 at 600k iterations for a
+ * passphrase chosen before that (see {@link ARGON2ID}).
  *
  * The vault key, not the passphrase, is what actually protects clips. The
  * passphrase only unlocks it. That indirection buys two things:
@@ -51,6 +51,9 @@ const IV_BYTES = 12;
 const SALT_BYTES = 16;
 
 import { fromBase64Url, toBase64Url } from "./base64";
+import { chainKey } from "./device";
+import type { HeldVaultKey, LockedVaultKey } from "./locked";
+import { verifyKeyVoucher, voucherKey, vouchForKey } from "./voucher";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -202,12 +205,9 @@ const boundKeyAad = ({ account, epoch }: WrappedKeyContext) =>
 
 /**
  * Seal the vault key for storage on the server, as a key that opens only for
- * the account and epoch it is for.
- *
- * Nothing calls this yet: a client must be able to read "k2." before any
- * other writes it (decisions §59).
+ * the account and epoch it is for (decisions §59).
  */
-export async function wrapBoundVaultKey(
+export async function wrapVaultKey(
   kek: CryptoKey,
   vaultKey: VaultKey,
   context: WrappedKeyContext,
@@ -219,20 +219,6 @@ export async function wrapBoundVaultKey(
     fromBase64Url(vaultKey),
   );
   return `${BOUND_KEY_PREFIX}.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ct))}`;
-}
-
-/** Seal the vault key for storage on the server. */
-export async function wrapVaultKey(
-  kek: CryptoKey,
-  vaultKey: VaultKey,
-): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-  const ct = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv },
-    kek,
-    fromBase64Url(vaultKey),
-  );
-  return `${WRAPPED_KEY_PREFIX}.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ct))}`;
 }
 
 /**
@@ -291,6 +277,27 @@ export async function vaultKeysFrom(
   ]);
 
   return { enc: encKey, dedupe: dedupeKey };
+}
+
+/**
+ * Everything a device does with a vault key day to day, as keys that can't be
+ * read out. What needs the vault key itself (handing it to a new device,
+ * wrapping it) is left to whoever can open it with the passphrase.
+ */
+export async function lockVaultKey(vaultKey: VaultKey, saltB64: string): Promise<LockedVaultKey> {
+  const [keys, voucher, chain] = await Promise.all([
+    vaultKeysFrom(vaultKey, saltB64),
+    voucherKey(vaultKey),
+    chainKey(vaultKey),
+  ]);
+  return { ...keys, voucher, chain };
+}
+
+/** Whether `held` is `vaultKey`. A locked key can't be read, so it checks what the other vouches for. */
+export async function isSameVaultKey(held: HeldVaultKey, vaultKey: VaultKey): Promise<boolean> {
+  if (typeof held === "string") return held === vaultKey;
+  const probe = { kind: "device", account: "", id: "", epoch: 0, publicKey: "" } as const;
+  return verifyKeyVoucher(held, probe, await vouchForKey(vaultKey, probe));
 }
 
 /**
@@ -559,5 +566,6 @@ export async function verifyKeys(
 export * from "./link";
 export * from "./invite";
 export * from "./device";
+export * from "./locked";
 export * from "./recovery";
 export * from "./voucher";

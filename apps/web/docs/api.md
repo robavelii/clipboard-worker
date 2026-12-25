@@ -41,7 +41,7 @@ plaintext, but it never decrypts anything either. Treat the wire types in
 | POST | `/api/auth/bootstrap` | *open.* the first account and device, with the admin secret |
 | GET | `/api/auth/me` | this device and its account |
 | GET | `/api/signup` | *open.* whether open signup is available |
-| POST | `/api/signup/email` | *open.* mail a six-digit code to an address |
+| POST | `/api/signup/email` | *open.* mail a six-digit code to an address, ten a day at most |
 | POST | `/api/signup/invites` | *open, admin secret.* mint a signup invite |
 | POST | `/api/signup` | *open.* make an account with a code or an invite |
 | POST | `/api/signin/salt` | *open.* the salt to derive an address's proof |
@@ -63,6 +63,7 @@ plaintext, but it never decrypts anything either. Treat the wire types in
 | POST | `/api/vault/auth` | register a passphrase proof (older accounts; first one wins) |
 | POST | `/api/vault/rotate` | re-key: new epoch, new wrapped key, a sealed copy per device |
 | GET | `/api/vault/sealed` | this device's sealed copies of newer keys |
+| DELETE | `/api/vault/sealed?through=<epoch>` | delete them, up to that epoch, once stored |
 
 ## Recovery key
 

@@ -7,11 +7,14 @@
  */
 
 import {
+  ARGON2ID,
   authHashOf,
   generateVaultKey,
+  isSameVaultKey,
   openVault,
   unwrapVaultKey,
   wrapVaultKey,
+  type HeldVaultKey,
   type OpenedVault,
   type VaultKey,
 } from "@clipsync/crypto";
@@ -73,7 +76,8 @@ async function registerProof(
  *
  * Three cases:
  *   - already wrapped        unwrap it
- *   - brand-new account      mint a random vault key and wrap it
+ *   - brand-new account      mint a random vault key and wrap it, with the
+ *                            passphrase going through Argon2id (decisions §66)
  *   - account predating this the vault key *is* the old PBKDF2 output, so
  *                            every clip already stored stays readable
  */
@@ -83,12 +87,13 @@ export async function unlockVault(
   { userId, kdfSalt, kdf, wrappedVaultKey, keyEpoch }: LockedVault,
   isNewAccount = false,
 ): Promise<UnlockedVault> {
-  const opened = await openVault(passphrase, kdfSalt, kdf);
+  const by = wrappedVaultKey || !isNewAccount ? (kdf ?? null) : ARGON2ID;
+  const opened = await openVault(passphrase, kdfSalt, by);
 
-  const fromWrapped = async (by: OpenedVault, wrapped: string, epoch: number): Promise<UnlockedVault> => ({
-    vaultKey: await unwrapVaultKey(by.kek, wrapped, { account: userId, epoch }),
+  const fromWrapped = async (vault: OpenedVault, wrapped: string, epoch: number): Promise<UnlockedVault> => ({
+    vaultKey: await unwrapVaultKey(vault.kek, wrapped, { account: userId, epoch }),
     migrated: false,
-    proofConflict: await registerProof(api, by),
+    proofConflict: await registerProof(api, vault),
   });
 
   if (wrappedVaultKey) return fromWrapped(opened, wrappedVaultKey, keyEpoch ?? 0);
@@ -96,8 +101,8 @@ export async function unlockVault(
   const vaultKey = isNewAccount ? generateVaultKey() : opened.legacyVaultKey;
   try {
     await api.putVaultKey({
-      wrappedVaultKey: await wrapVaultKey(opened.kek, vaultKey),
-      kdf,
+      wrappedVaultKey: await wrapVaultKey(opened.kek, vaultKey, { account: userId, epoch: keyEpoch ?? 0 }),
+      kdf: by,
       authHash: await authHashOf(opened.authProof),
     });
   } catch (err) {
@@ -106,10 +111,58 @@ export async function unlockVault(
     if (!(err instanceof ApiRequestError && err.status === 403)) throw err;
     const current = await api.vaultKey();
     if (!current.wrappedVaultKey) throw err;
-    const by = (current.kdf ?? null) === (kdf ?? null) ? opened : await openVault(passphrase, kdfSalt, current.kdf);
-    return fromWrapped(by, current.wrappedVaultKey, current.keyEpoch);
+    const theirs = (current.kdf ?? null) === by ? opened : await openVault(passphrase, kdfSalt, current.kdf);
+    return fromWrapped(theirs, current.wrappedVaultKey, current.keyEpoch);
   }
   return { vaultKey, migrated: true, proofConflict: false };
+}
+
+/** What a device knows of the vault it is enrolled in. */
+export interface VaultContext<K extends HeldVaultKey = VaultKey> {
+  /** The account id envelopes are bound to (credentials' userId). */
+  account: string;
+  kdfSalt: string;
+  ring: VaultRing<K>;
+}
+
+/**
+ * Open the account's vault with its passphrase, and check that what is in it
+ * is the key this device holds. A wrong passphrase fails here (DecryptError),
+ * before anything is sent.
+ */
+export async function openHeldVault(
+  api: ApiClient,
+  { account, kdfSalt, ring }: VaultContext<HeldVaultKey>,
+  passphrase: string,
+): Promise<{ opened: OpenedVault; vaultKey: VaultKey; keyEpoch: number }> {
+  const { wrappedVaultKey, keyEpoch, kdf } = await api.vaultKey();
+  if (!wrappedVaultKey) {
+    throw new Error("this account has no wrapped vault key yet -- unlock it once first");
+  }
+  if (keyEpoch !== ring.current) {
+    throw new Error(
+      `this device is on epoch ${ring.current} but the vault is at ${keyEpoch} -- ` +
+        "it has missed a re-key; restart it to pick the key up first",
+    );
+  }
+  const opened = await openVault(passphrase, kdfSalt, kdf);
+  const vaultKey = await unwrapVaultKey(opened.kek, wrappedVaultKey, { account, epoch: keyEpoch });
+  if (!(await isSameVaultKey(currentKey(ring), vaultKey))) {
+    throw new Error("the passphrase opens a different vault key than this device holds");
+  }
+  return { opened, vaultKey, keyEpoch };
+}
+
+/**
+ * The current vault key itself, from a device that holds it locked: to hand
+ * it to a device being added (decisions §20). Not to be kept.
+ */
+export async function vaultKeyWithPassphrase(
+  api: ApiClient,
+  context: VaultContext<HeldVaultKey>,
+  passphrase: string,
+): Promise<VaultKey> {
+  return (await openHeldVault(api, context, passphrase)).vaultKey;
 }
 
 /**
@@ -117,26 +170,21 @@ export async function unlockVault(
  *
  * Re-wraps the vault key and touches nothing else, so no clip is re-encrypted
  * and no other device needs to do anything -- they all hold the vault key
- * already.
+ * already. The new passphrase goes through Argon2id, whatever the current one
+ * does (decisions §66).
  *
  * Needs the current passphrase: the server replaces the wrapped key only with
  * its proof, so a device that holds the vault key but was never told the
  * passphrase cannot change it. A wrong current passphrase fails here, before
- * anything is sent.
+ * anything is sent, and so does a key that is not the one this device holds.
  */
 export async function changePassphrase(
   api: ApiClient,
-  { account, kdfSalt }: { account: string; kdfSalt: string },
+  context: VaultContext<HeldVaultKey>,
   currentPassphrase: string,
   newPassphrase: string,
 ): Promise<void> {
-  const { wrappedVaultKey, keyEpoch, kdf } = await api.vaultKey();
-  if (!wrappedVaultKey) {
-    throw new Error("this account has no wrapped vault key yet -- unlock it once first");
-  }
-
-  const current = await openVault(currentPassphrase, kdfSalt, kdf);
-  const vaultKey = await unwrapVaultKey(current.kek, wrappedVaultKey, { account, epoch: keyEpoch });
+  const { opened: current, vaultKey, keyEpoch } = await openHeldVault(api, context, currentPassphrase);
 
   if (await registerProof(api, current)) {
     throw new Error(
@@ -145,11 +193,10 @@ export async function changePassphrase(
     );
   }
 
-  // The account's own KDF, not yet always ARGON2ID (decisions §66).
-  const next = await openVault(newPassphrase, kdfSalt, kdf);
+  const next = await openVault(newPassphrase, context.kdfSalt, ARGON2ID);
   await api.putVaultKey({
-    wrappedVaultKey: await wrapVaultKey(next.kek, vaultKey),
-    kdf,
+    wrappedVaultKey: await wrapVaultKey(next.kek, vaultKey, { account: context.account, epoch: keyEpoch }),
+    kdf: ARGON2ID,
     authHash: await authHashOf(next.authProof),
     authProof: current.authProof,
     keyEpoch,
@@ -189,10 +236,11 @@ export async function resetPassphraseAsAdmin(
       throw new Error("this device's key does not open the account's clips -- nothing was changed");
     }
   }
-  const next = await openVault(opts.newPassphrase, opts.kdfSalt);
+  const next = await openVault(opts.newPassphrase, opts.kdfSalt, ARGON2ID);
   await api.adminPassphraseReset({
     adminSecret: opts.adminSecret,
-    wrappedVaultKey: await wrapVaultKey(next.kek, currentKey(opts.ring)),
+    wrappedVaultKey: await wrapVaultKey(next.kek, currentKey(opts.ring), { account: opts.account, epoch: keyEpoch }),
+    kdf: ARGON2ID,
     authHash: await authHashOf(next.authProof),
     keyEpoch,
   });

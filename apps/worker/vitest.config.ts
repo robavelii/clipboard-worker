@@ -46,6 +46,8 @@ export default defineConfig(async () => {
         },
       }),
     ],
+    // See the file: workerd can't run the real one.
+    resolve: { alias: { "hash-wasm": path.join(import.meta.dirname, "test/hash-wasm.ts") } },
     test: {
       include: ["test/**/*.test.ts"],
       setupFiles: ["./test/apply-migrations.ts"],

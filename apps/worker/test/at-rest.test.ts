@@ -64,7 +64,7 @@ const deviceCount = async (userId: string) =>
 describe("the wrapped key and the proof's hash, as stored", () => {
   const writes: [string, (account: Account, next: string) => Promise<unknown>][] = [
     ["a new account", async () => undefined],
-    ["a changed passphrase", ({ client, userId, kdfSalt, pass }, next) => changePassphrase(client, { account: userId, kdfSalt }, pass, next)],
+    ["a changed passphrase", ({ client, userId, kdfSalt, vaultKey, pass }, next) => changePassphrase(client, { account: userId, kdfSalt, ring: ringOf(vaultKey, 0) }, pass, next)],
     [
       "a reset by the operator",
       ({ client, userId, kdfSalt, vaultKey }, next) =>
@@ -141,9 +141,9 @@ describe("rows from before the key was set", () => {
   });
 
   it("take a new passphrase before the purge has reached them", async () => {
-    const { email, pass, userId, kdfSalt, token } = await newAccount(fetchWith(undefined));
+    const { email, pass, userId, kdfSalt, vaultKey, token } = await newAccount(fetchWith(undefined));
     const next = passphrase();
-    await changePassphrase(new ApiClient(BASE, token, same), { account: userId, kdfSalt }, pass, next);
+    await changePassphrase(new ApiClient(BASE, token, same), { account: userId, kdfSalt, ring: ringOf(vaultKey, 0) }, pass, next);
     expect((await stored(userId)).auth_hash).toMatch(PROTECTED_PROOF);
     await signInWith(email, next);
   });
@@ -151,7 +151,7 @@ describe("rows from before the key was set", () => {
   it("are left alone if the passphrase changes while they are being protected", async () => {
     const { userId, kdfSalt } = await newAccount(fetchWith(undefined));
     const { kek, authProof } = await openVault(passphrase(), kdfSalt);
-    const newer = [await wrapVaultKey(kek, generateVaultKey()), await authHashOf(authProof)] as const;
+    const newer = [await wrapVaultKey(kek, generateVaultKey(), { account: userId, epoch: 0 }), await authHashOf(authProof)] as const;
     // A change that lands between the read and the write.
     const DB = {
       prepare: (sql: string) => ({

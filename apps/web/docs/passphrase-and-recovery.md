@@ -99,6 +99,11 @@ You see the devices that will get the new key before anything happens, and it
 goes to exactly those. If there is one you don't recognize, stop and revoke it
 first. In a script, `--yes` skips the question.
 
+You also see any device that won't get it, because the one you are on can't check
+its key. Start ClipSync on that device, then re-key, and it is included. If you
+are told to make a new recovery key first, the one you have is from an older
+version and can't be checked either.
+
 It needs the passphrase. Every other device keeps working with nothing to type:
 each receives a copy of the new key sealed to its own device key, and picks it up
 as soon as it hears of the re-key or next starts. The recovery key gets a copy

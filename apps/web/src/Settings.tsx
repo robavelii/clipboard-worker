@@ -2,13 +2,13 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { ApiClient } from "@clipsync/client";
 import { deleteAccountWithPassphrase, revokeWithPassphrase, setAccountEmail } from "@clipsync/client/account";
 import { rekeyRecipients, rekeyVault } from "@clipsync/client/rekey";
-import { currentKey, readClip, ringKeysFrom, type VaultRing } from "@clipsync/client/ring";
+import { currentKey, readClip, ringKeysFrom, type LockedRing } from "@clipsync/client/ring";
 import { changePassphrase } from "@clipsync/client/vault";
 import { DecryptError } from "@clipsync/crypto";
 import type { AccountPlan, BlobUsageResponse, Credentials, Device, WhoAmI } from "@clipsync/protocol";
 import { NewPassphrase, NONE_CHOSEN, passphraseProblem } from "./NewPassphrase";
 import { RecoveryPanel } from "./Recovery";
-import { cacheRing, isPersisted } from "./session";
+import { cacheRing, isPersisted, keepLocked, syncRing } from "./session";
 import { ago, bytes } from "./time";
 
 export type Section = "devices" | "security" | "account" | "plan";
@@ -44,12 +44,12 @@ const PLATFORM: Record<string, string> = {
 interface Props {
   api: ApiClient;
   creds: Credentials;
-  ring: VaultRing;
+  ring: LockedRing;
   section: Section;
   onSection: (section: Section) => void;
   onBack: () => void;
   /** A re-key moved this tab to a new ring. */
-  onRing: (ring: VaultRing) => void;
+  onRing: (ring: LockedRing) => void;
   onSignOut: () => void;
   /** The account is gone: forget everything. */
   onDeleted: () => void;
@@ -85,7 +85,7 @@ export function Settings(props: Props) {
               }}
             />
           )}
-          {section === "security" && <SecuritySection {...props} rekeyFor={rekeyFor} />}
+          {section === "security" && <SecuritySection {...props} rekeyFor={rekeyFor} onRekeyed={() => setRekeyFor(null)} />}
           {section === "account" && <AccountSection {...props} />}
           {section === "plan" && <PlanSection api={props.api} />}
         </div>
@@ -295,20 +295,20 @@ function DevicesSection({ api, creds, onSignOut, onRekey }: Props & { onRekey: (
 
 /* ---------- Security ---------- */
 
-function SecuritySection({ api, creds, ring, onRing, rekeyFor }: Props & { rekeyFor: string | null }) {
+function SecuritySection({ api, creds, ring, onRing, rekeyFor, onRekeyed }: Props & { rekeyFor: string | null; onRekeyed: () => void }) {
   return (
     <>
-      <ChangePassphrase api={api} creds={creds} />
+      <ChangePassphrase api={api} creds={creds} ring={ring} />
       <Group title="Recovery key">
         <RecoveryPanel api={api} account={creds.userId} kdfSalt={creds.kdfSalt} vaultKey={currentKey(ring)} embedded />
       </Group>
-      <KeepUnlocked ring={ring} />
-      <Rekey api={api} creds={creds} ring={ring} onRing={onRing} open={rekeyFor !== null} reason={rekeyFor} />
+      <KeepUnlocked creds={creds} ring={ring} />
+      <Rekey api={api} creds={creds} ring={ring} onRing={onRing} open={rekeyFor !== null} reason={rekeyFor} onRekeyed={onRekeyed} />
     </>
   );
 }
 
-function ChangePassphrase({ api, creds }: { api: ApiClient; creds: Credentials }) {
+function ChangePassphrase({ api, creds, ring }: Pick<Props, "api" | "creds" | "ring">) {
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState(NONE_CHOSEN);
@@ -324,7 +324,7 @@ function ChangePassphrase({ api, creds }: { api: ApiClient; creds: Credentials }
       const { email } = await api.me();
       const problem = await passphraseProblem(next, email ? [email] : []);
       if (problem) return setError(problem);
-      await changePassphrase(api, { account: creds.userId, kdfSalt: creds.kdfSalt }, current, next.value);
+      await changePassphrase(api, { account: creds.userId, kdfSalt: creds.kdfSalt, ring }, current, next.value);
       setDone(true);
       setOpen(false);
       setCurrent("");
@@ -362,7 +362,7 @@ function ChangePassphrase({ api, creds }: { api: ApiClient; creds: Credentials }
   );
 }
 
-function KeepUnlocked({ ring }: { ring: VaultRing }) {
+function KeepUnlocked({ creds, ring }: Pick<Props, "creds" | "ring">) {
   const [persisted, setPersisted] = useState(isPersisted);
   return (
     <Group
@@ -375,8 +375,8 @@ function KeepUnlocked({ ring }: { ring: VaultRing }) {
           type="checkbox"
           checked={persisted}
           onChange={(e) => {
-            cacheRing(ring, e.target.checked);
-            setPersisted(e.target.checked);
+            // A browser that can't store keys can't keep them: show what is so.
+            void cacheRing(ring, creds, e.target.checked).then(() => setPersisted(isPersisted()));
           }}
         />
         <span>Stay open after the tab closes</span>
@@ -392,18 +392,21 @@ function Rekey({
   onRing,
   open: openAtFirst,
   reason,
+  onRekeyed,
 }: {
   api: ApiClient;
   creds: Credentials;
-  ring: VaultRing;
-  onRing: (ring: VaultRing) => void;
+  ring: LockedRing;
+  onRing: (ring: LockedRing) => void;
   open: boolean;
   reason: string | null;
+  /** Done, so that coming back here doesn't suggest it again. */
+  onRekeyed: () => void;
 }) {
   const [open, setOpen] = useState(openAtFirst);
   const [passphrase, setPassphrase] = useState("");
   // The key goes to exactly the devices listed here (decisions §58).
-  const [devices, setDevices] = useState<Device[] | null>(null);
+  const [recipients, setRecipients] = useState<Awaited<ReturnType<typeof rekeyRecipients>> | null>(null);
   const [phase, setPhase] = useState<"idle" | "rotating" | "moving">("idle");
   const [moved, setMoved] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -412,20 +415,23 @@ function Rekey({
   useEffect(() => {
     if (!open) return;
     let current = true;
-    setDevices(null);
-    api.devices().then(
-      (r) => current && setDevices(r.devices),
-      (err) => current && setError(message(err)),
-    );
+    setRecipients(null);
+    // Checked against the key held now: the ring moves on during the re-key.
+    api
+      .devices()
+      .then(({ devices }) => rekeyRecipients(devices, { account: creds.userId, ring }))
+      .then(
+        (r) => current && setRecipients(r),
+        (err) => current && setError(message(err)),
+      );
     return () => {
       current = false;
     };
   }, [api, open]);
-  const recipients = devices && rekeyRecipients(devices);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!devices) return;
+    if (!recipients) return;
     setPhase("rotating");
     setError(null);
     try {
@@ -434,9 +440,12 @@ function Rekey({
         { account: creds.userId, kdfSalt: creds.kdfSalt, ring },
         passphrase,
         {
-          devices,
-          onRotated: (next) => {
-            cacheRing(next);
+          devices: recipients.receive,
+          keep: keepLocked(creds),
+          onRotated: async (next) => {
+            await cacheRing(next, creds);
+            // This browser was sealed a copy like the rest: don't leave it there.
+            await syncRing(api, creds, next).catch(() => undefined);
             onRing(next);
             setPhase("moving");
           },
@@ -446,6 +455,7 @@ function Rekey({
       setResult({ reencrypted: done.reencrypted, unreadable: done.unreadable, unsealed: done.unsealed.map((d) => d.name) });
       setOpen(false);
       setPassphrase("");
+      onRekeyed();
     } catch (err) {
       setError(message(err));
     } finally {
@@ -484,7 +494,7 @@ function Rekey({
               <RecipientList devices={recipients.receive} self={creds.deviceId} />
               {recipients.left.length > 0 && (
                 <>
-                  <p>These can’t get it, and must be added again:</p>
+                  <p>These don’t, because this browser can’t check their keys. To include one, open ClipSync on it, then open this form again. Otherwise it must be added again:</p>
                   <RecipientList devices={recipients.left} self={creds.deviceId} />
                 </>
               )}
@@ -494,7 +504,7 @@ function Rekey({
           {error && <p className="error">{error}</p>}
           {phase === "moving" && <p className="muted">New key in place. Moving history… {moved} so far. Keep this tab open; if it is interrupted, <code>clipsync rekey --finish</code> resumes it.</p>}
           <div className="row">
-            <button type="submit" className="primary" disabled={phase !== "idle" || !devices}>
+            <button type="submit" className="primary" disabled={phase !== "idle" || !recipients}>
               {phase === "idle" ? "Re-key now" : phase === "rotating" ? "Rotating…" : "Moving history…"}
             </button>
             {phase === "idle" && (
@@ -647,7 +657,7 @@ function EmailGroup({
   );
 }
 
-function ExportGroup({ api, creds, ring }: { api: ApiClient; creds: Credentials; ring: VaultRing }) {
+function ExportGroup({ api, creds, ring }: { api: ApiClient; creds: Credentials; ring: LockedRing }) {
   const [busy, setBusy] = useState(false);
   const [count, setCount] = useState(0);
   const [error, setError] = useState<string | null>(null);

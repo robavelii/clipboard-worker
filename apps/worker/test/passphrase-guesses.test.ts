@@ -1,8 +1,10 @@
 /** Checking a passphrase from a signed-in device is limited too (decisions §62). */
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { Credentials } from "@clipsync/protocol";
-import { api, bootstrap, freshAddress } from "./helpers";
+import { api, bootstrap, freshAddress, roomInTheMinute } from "./helpers";
+
+beforeEach(() => roomInTheMinute());
 
 /** Every signed-in request that says whether a passphrase is right. */
 const CHECKS: [method: string, path: string][] = [

@@ -343,6 +343,11 @@ export class ApiClient {
     return this.request("/api/vault/sealed");
   }
 
+  /** Delete this device's sealed copies, up to the epoch it holds the key of. */
+  forgetSealedKeys(through: number): Promise<{ ok: boolean }> {
+    return this.request(`/api/vault/sealed?through=${through}`, { method: "DELETE" });
+  }
+
   rotateVault(body: RotateVaultRequest): Promise<RotateVaultResponse> {
     return this.request("/api/vault/rotate", {
       method: "POST",

@@ -226,7 +226,7 @@ jobs:
   # build e2e-node checked, installed by clipsync-deploy, which rolls back if
   # it does not answer. Beside the Worker's deploy, not before it: staging
   # runs a different target, so neither should hold the other up.
-  # The key may only upload a file and run clipsync-deploy. The secrets are
+  # The key can only send a build to clipsync-deploy. The secrets are
   # given to the steps that use them, never to npm's install scripts.
   deploy-staging:
     name: Deploy to staging
@@ -267,8 +267,10 @@ jobs:
           printf '%s\n' "$STAGING_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
           set -- -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts"
-          scp "$@" "$RUNNER_TEMP/clipsync-server.tgz" "clipsync-deploy@$STAGING_HOST:release.tgz"
-          ssh "$@" "clipsync-deploy@$STAGING_HOST" 'sudo /usr/local/sbin/clipsync-deploy "$HOME/release.tgz"'
+          # The key runs this command whatever is asked for (setup.sh's
+          # DEPLOY_COMMAND). It is spelled out for a server set up before that.
+          ssh "$@" "clipsync-deploy@$STAGING_HOST" \
+            'cat > release.tgz && sudo /usr/local/sbin/clipsync-deploy "$HOME/release.tgz"' < "$RUNNER_TEMP/clipsync-server.tgz"
           rm -f "$key"
       - name: Check it answers
         run: |

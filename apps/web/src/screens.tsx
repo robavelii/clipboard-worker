@@ -5,7 +5,7 @@ import { ApiClient } from "@clipsync/client";
 import { requestSignupCode, signIn, signUp, type Enrolled } from "@clipsync/client/account";
 import { recoverAccount } from "@clipsync/client/recovery";
 import type { Credentials } from "@clipsync/protocol";
-import type { VaultRing } from "@clipsync/client/ring";
+import type { LockedRing } from "@clipsync/client/ring";
 import { NewPassphrase, NONE_CHOSEN, passphraseProblem } from "./NewPassphrase";
 import { cacheEnrolmentKey, saveCredentials, unlockWithPassphrase } from "./session";
 
@@ -100,9 +100,9 @@ function SitePages() {
 }
 
 /** Keep what an enrolment returned: the credentials, and the vault key for this tab. */
-function keep({ credentials, vaultKey }: Pick<Enrolled, "credentials" | "vaultKey">): void {
+async function keep({ credentials, vaultKey }: Pick<Enrolled, "credentials" | "vaultKey">): Promise<void> {
   saveCredentials(credentials);
-  cacheEnrolmentKey(vaultKey, credentials.keyEpoch);
+  await cacheEnrolmentKey(vaultKey, credentials);
 }
 
 function message(err: unknown): string {
@@ -121,7 +121,7 @@ function SignInScreen({ onEnrolled }: { onEnrolled: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      keep(await signIn({ baseUrl: "", email, passphrase, deviceName: name, platform: "web" }));
+      await keep(await signIn({ baseUrl: "", email, passphrase, deviceName: name, platform: "web" }));
       onEnrolled();
     } catch (err) {
       setError(message(err));
@@ -209,7 +209,7 @@ function SignUpScreen({ onEnrolled }: { onEnrolled: () => void }) {
         platform: "web",
         ...(withInvite ? { invite } : { code }),
       });
-      keep(enrolled);
+      await keep(enrolled);
       if (enrolled.recoveryKey) setRecoveryKey(enrolled.recoveryKey);
       else onEnrolled();
     } catch (err) {
@@ -352,7 +352,7 @@ function RecoverScreen({ onEnrolled }: { onEnrolled: () => void }) {
     try {
       const problem = await passphraseProblem(chosen, [email]);
       if (problem) throw new Error(problem);
-      keep(
+      await keep(
         await recoverAccount({
           baseUrl: "",
           email,
@@ -493,7 +493,7 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
       </label>
 
       <p className="muted small">
-        The passphrase never leaves this browser. It is kept for this tab only.
+        The passphrase never leaves this browser, and is not kept.
       </p>
 
       {error && <p className="error">{error}</p>}
@@ -512,7 +512,7 @@ export function UnlockScreen({
   onForget,
 }: {
   credentials: Credentials;
-  onUnlocked: (ring: VaultRing) => void;
+  onUnlocked: (ring: LockedRing) => void;
   onForget: () => void;
 }) {
   const [passphrase, setPassphrase] = useState("");

@@ -1,14 +1,18 @@
 # Installs the clipsync agent from a GitHub release, on Windows:
 #
-#   irm https://clip.rfh.et/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.ps1 | iex
 #
-# The Worker serves this file with its own address and the releases repo
-# filled in (apps/worker/src/routes/install.ts). It downloads the Windows
-# build, checks it against the release's SHA256SUMS, links this device by QR
-# if it is not enrolled yet, then runs `clipsync install`, which copies it to
-# %LOCALAPPDATA%\Programs\clipsync and starts it at every logon. That folder
-# is added to your user PATH. Re-run it to upgrade. Needs no administrator.
+# Straight from the repository it sets this device up with clip.rfh.et. Every
+# ClipSync server also serves it at /install.ps1, with its own address and
+# releases repo filled in (apps/worker/src/routes/install.ts).
 #
+# It downloads the Windows build, checks it against the release's SHA256SUMS,
+# links this device by QR if it is not enrolled yet, then runs `clipsync
+# install`, which copies it to %LOCALAPPDATA%\Programs\clipsync and starts it at
+# every logon. That folder is added to your user PATH. Re-run it to upgrade.
+# Needs no administrator.
+#
+#   $env:CLIPSYNC_URL = 'https://...'  your own server instead
 #   $env:CLIPSYNC_VERSION = 'v0.3.0'   a release tag instead of the latest
 #   $env:CLIPSYNC_LINK = '0'           install without enrolling; `clipsync link` later
 #   $env:CLIPSYNC_DOWNLOAD_BASE = ...  where to fetch the archive and SHA256SUMS
@@ -22,6 +26,8 @@
 
   $url = if ($env:CLIPSYNC_URL) { $env:CLIPSYNC_URL } else { '__CLIPSYNC_URL__' }
   $repo = '__CLIPSYNC_REPO__'
+  if ($url -like '__*') { $url = 'https://clip.rfh.et' }
+  if ($repo -like '__*') { $repo = 'robavelii/clipboard-worker' }
   $version = if ($env:CLIPSYNC_VERSION) { $env:CLIPSYNC_VERSION } else { 'latest' }
   $archive = 'clipsync-windows-x64.zip'
 

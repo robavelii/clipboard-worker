@@ -11,24 +11,24 @@ import { useEffect, useState } from "react";
 import { approveLink, inspectLink, parseLinkUrl, type DeviceLink } from "@clipsync/client/link";
 import { fingerprint } from "@clipsync/crypto";
 import type { LinkStatusResponse } from "@clipsync/protocol";
+import { VaultKeyForm, type OpenVaultKey } from "./VaultKeyForm";
 
 type State =
   | { phase: "loading" }
   | { phase: "ready"; status: LinkStatusResponse; code: string }
-  | { phase: "approving" }
   | { phase: "done"; deviceName: string }
   | { phase: "error"; message: string };
 
 export function LinkApproval({
   link,
   token,
-  vaultKey,
+  openVaultKey,
   onClose,
 }: {
   link: DeviceLink | "incomplete";
   token: string;
-  /** Sealed to the joining device. It never learns the passphrase. */
-  vaultKey: string;
+  /** What is sealed to the joining device. It never learns the passphrase. */
+  openVaultKey: OpenVaultKey;
   onClose: () => void;
 }) {
   const [state, setState] = useState<State>({ phase: "loading" });
@@ -65,16 +65,10 @@ export function LinkApproval({
     };
   }, [link, token]);
 
-  async function approve() {
+  async function approve(vaultKey: string) {
     if (link === "incomplete") return;
-    setState({ phase: "approving" });
     try {
-      const { deviceName } = await approveLink(
-        "",
-        token,
-        link,
-        vaultKey,
-      );
+      const { deviceName } = await approveLink("", token, link, vaultKey);
       setState({ phase: "done", deviceName });
     } catch (err) {
       setState({
@@ -107,19 +101,10 @@ export function LinkApproval({
       <div className="card">
         <h1>Approved</h1>
         <p className="muted">
-          “{state.deviceName}” is set up and can start syncing. Nobody typed
-          the passphrase on it, and it never learned one.
+          “{state.deviceName}” is set up and can start syncing. It never
+          learned your passphrase.
         </p>
         <button type="button" onClick={onClose}>Done</button>
-      </div>
-    );
-  }
-
-  if (state.phase === "approving") {
-    return (
-      <div className="card">
-        <h1>Approving…</h1>
-        <p className="muted">Sealing your vault key to that device.</p>
       </div>
     );
   }
@@ -151,10 +136,11 @@ export function LinkApproval({
         approve.
       </p>
 
-      <button type="button" className="primary" onClick={() => void approve()}>Approve</button>
-      <button type="button" className="link" onClick={onClose}>
-        Cancel
-      </button>
+      <VaultKeyForm open={openVaultKey} use={approve} action="Approve" busyLabel="Approving…">
+        <button type="button" className="link" onClick={onClose}>
+          Cancel
+        </button>
+      </VaultKeyForm>
     </div>
   );
 }

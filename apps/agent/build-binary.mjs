@@ -32,7 +32,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "esbuild";
 import { inject } from "postject";
-import { buildId, releasesUrl } from "../../scripts/build-id.mjs";
+import { buildId, releaseKeys, releasesUrl } from "../../scripts/build-id.mjs";
 import { serverModules, webDist } from "../server/build-plugin.mjs";
 
 /** The fuse Node looks for to know a blob was injected; fixed by Node. */
@@ -81,6 +81,7 @@ await build({
   define: {
     __CLIPSYNC_BUILD__: JSON.stringify(buildId()),
     __CLIPSYNC_RELEASES__: JSON.stringify(releasesUrl()),
+    __CLIPSYNC_RELEASE_KEYS__: JSON.stringify(releaseKeys()),
     "import.meta.url": "undefined",
   },
   // ws loads these optional native speedups inside try/catch.

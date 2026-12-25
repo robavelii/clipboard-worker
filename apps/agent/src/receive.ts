@@ -80,11 +80,29 @@ export function safeName(name: string): string {
     .split(/[\\/]/)
     .pop()!
     .replace(/[<>:"|?*]/g, "_")
-    .replace(/^[.\s]+|[.\s]+$/g, "")
-    .slice(0, 200);
-  const stem = clean.slice(0, clean.length - extname(clean).length);
-  if (RESERVED.test(stem)) clean = `_${clean}`;
-  return clean || "file";
+    .replace(/^[.\s]+|[.\s]+$/g, "");
+  if (RESERVED.test(clean.split(".")[0]!)) clean = `_${clean}`;
+  return shortened(clean) || "file";
+}
+
+/**
+ * Most file systems take 255 bytes, not letters, and one outside Latin is two
+ * to four of them. Fewer here, which leaves room for `numbered`.
+ */
+const MAX_NAME_BYTES = 200;
+
+/** `name` cut to fit, between letters, with its extension kept. */
+function shortened(name: string): string {
+  if (Buffer.byteLength(name) <= MAX_NAME_BYTES) return name;
+  const ext = Buffer.byteLength(extname(name)) <= 20 ? extname(name) : "";
+  let room = MAX_NAME_BYTES - Buffer.byteLength(ext);
+  let stem = "";
+  for (const letter of name.slice(0, name.length - ext.length)) {
+    room -= Buffer.byteLength(letter);
+    if (room < 0) break;
+    stem += letter;
+  }
+  return stem + ext;
 }
 
 /** "report.pdf", then "report (1).pdf", "report (2).pdf", ... */

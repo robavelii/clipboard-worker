@@ -259,10 +259,10 @@ fragment instead, which browsers never send, so it does not depend on the
 service worker. Either way the page scrubs the text from the address bar
 once it has read it.
 
-**The cost is the unlock.** Sharing opens a fresh tab, and the vault key lives
-in sessionStorage, so every share would demand the passphrase. That is enough
-friction that nobody would use it. The fix is an opt-in to localStorage,
-default on for phones, stated plainly on the join screen: anyone who can unlock
+**The cost is the unlock.** Sharing opens a fresh tab, and the vault's keys are
+one tab's (§20), so every share would demand the passphrase. That is enough
+friction that nobody would use it. The fix is an opt-in to keep them for every
+tab, default on for phones, stated plainly on the join screen: anyone who can unlock
 the phone can then read the clipboard history. It is the same bargain as any
 notes app, but it is a bargain and it should be visible rather than assumed.
 
@@ -439,8 +439,9 @@ fully removes a device; this only stops one from taking over.
 
 ## 20. A strict CSP on the web UI
 
-The web UI can keep the vault key in `localStorage` (decision 13), which makes
-script injection the one bug that turns into reading someone's clipboard. A
+The web UI holds keys that open the clipboard, and can keep them after the tab
+closes (decision 13), which makes script injection the one bug that turns into
+reading it. A
 Content-Security-Policy is the cheap defence, and it only helps if it is
 strict: a policy with `'unsafe-inline'` stops almost nothing that matters.
 
@@ -456,6 +457,57 @@ the build, also found a bug that had nothing to do with it: approving a device
 link from the web UI had never worked, because the shared link helpers built
 URLs with `new URL(path, "")`, which throws for the same-origin base the web
 UI uses.
+
+### Keys the page can't read
+
+The CSP is what stops a script getting in. For the day one does, the browser no
+longer has the vault key to give it. That used to sit in `sessionStorage`, or
+`localStorage` on a phone, as text: one line of script, or a look through the
+browser's profile, took the key to every clip, past and future.
+
+**It keeps the four keys at the end of the derivation, and not the vault key.**
+Content, dedupe tags, vouchers (§56) and opening the next re-key's copy (§60),
+each a non-extractable `CryptoKey` good for that one thing (`lockVaultKey`).
+Importing the vault key itself as a non-extractable HKDF key would be less code
+and look the same, but whoever may derive from a key can derive an
+*extractable* copy of everything under it. For the same reason the re-key's
+salt became an HMAC key, and HKDF is written out for that one case: WebCrypto
+takes a salt only as bytes.
+
+**The passphrase adds a device.** An invite and an approval hand over the vault
+key itself, so the browser opens it with the passphrase, for that one use. So
+it can no longer be done from an unlocked browser somebody left open. The price
+is typing it, and that a browser which joined by QR can't add another unless
+its owner knows the passphrase. Approving a link asks once even when the
+browser is locked. Asking twice in a row would teach people to type it at
+anything. The agent and the tray still hold the key, in their 0600 files, and
+don't ask.
+
+**One tab's keys, in a store all tabs share.** A `CryptoKey` can only be kept in
+IndexedDB, which outlives the tab. `sessionStorage` holds the id of the tab's
+entry (`localStorage`, when it is to stay open), and the tab holds a Web Lock of
+that name. An entry nobody holds is deleted by the service worker ten seconds
+after a tab closes, or by the next page to open. A browser that is killed keeps
+an unused entry until then. One with no IndexedDB (some private windows) holds
+its keys in memory, and a reload asks for the passphrase.
+
+**What it doesn't do.** A script in the page can use the keys while it runs,
+and read what is typed there, the passphrase included. If a re-key arrives while
+it runs, it can open this browser's copy of the new vault key, as the page
+itself must (§22). And the page's code still comes from the server.
+
+**A collected copy is deleted.** The server kept each device's copies of the
+last sixteen keys, so a script could fetch and open one long after the re-key,
+and have the vault key itself after all. A browser now deletes its own
+(`DELETE /api/vault/sealed`) once the keys are stored. Its other tabs are the
+same device and may be asleep with the old key, so the tab that collects a key
+first puts it in the entry of each of them, and one that finds no copy looks in
+its own entry before it asks for the passphrase. If this tab's keys can't be
+stored, the copy stays. The agent and the tray don't do this: their key to open
+a copy sits in the same file as the vault keys.
+
+Trap: the worker hears that a page is closing while the page still holds its
+lock, so looking at once finds nothing to delete.
 
 ## 21. Limits keyed by address, skipped without one
 
@@ -823,8 +875,15 @@ the release alone.
 Apple Silicon requires to run at all. They are not notarized: that needs a
 paid developer account. Injection invalidates the Windows `node.exe`
 signature, and nothing re-signs it. A checksum from the same release guards
-against a corrupt download, not a compromised release. Signing is a
-separate decision.
+against a corrupt download, not a compromised release. Agents check a
+signature of ours before they update (§34); the systems themselves still see
+unsigned programs.
+
+**Attested, since v0.9.0.** The release workflow records in GitHub's public
+attestation log which commit and workflow made each file and the image, so
+`gh attestation verify` catches one swapped after it was built. There is no
+key to keep. It is for people to check: neither installer has the GitHub CLI
+to rely on, and an agent doesn't check it when it updates.
 
 Traps:
 - `postject` prints "Can't find string offset for section name '.note'"
@@ -968,10 +1027,21 @@ Traps:
 Setting up a computer took five steps: download, check the checksum,
 unpack, link, install. Now it is one command, for each kind of shell:
 
-    curl -fsSL https://clip.rfh.et/install.sh | sh
-    irm https://clip.rfh.et/install.ps1 | iex
+    curl -fsSL https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.sh | sh
+    irm https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.ps1 | iex
 
-**Served by the Worker, filled in.** The scripts live in `scripts/` as real
+**Fetched from GitHub.** They were first documented at
+`clip.rfh.et/install.sh`, which made the server, trusted with nothing
+readable, the source of the first program each computer ran. The binaries
+and updates (§34) already came from GitHub, so now the documented command
+does too. The command is longer, and names `main` rather than a release, so
+it works today and a fix to the installer needs no release. Unfilled, the
+scripts default to `clip.rfh.et` and this repo; `CLIPSYNC_URL` names another
+server. The web app shows the GitHub command on `clip.rfh.et` and the
+server's own anywhere else: someone running a server trusts it already, and
+a fork's names the fork's releases.
+
+**Also served by the Worker, filled in.** The scripts live in `scripts/` as real
 files, which can be syntax-checked, and the Worker bundles them as text. It
 serves each with its own origin in place of `__CLIPSYNC_URL__`, so a device
 installed from a Worker links back to that Worker, whatever its domain. It
@@ -1036,10 +1106,31 @@ the release's `SHA256SUMS`. It must run, and report itself as the release it
 was fetched as (`--version`), so a truncated, corrupt or mislabelled binary
 never replaces one that works. And the release must be newer: an agent never
 moves backwards, so an old release cannot be served as "latest" to undo a
-fix. The checksum comes from the same release as the binary, so it guards
-against corruption, not a compromised GitHub account; signing (§29) is what
-would. Releases publish each binary gzipped (`clipsync-<target>.gz`) beside
+fix. Releases publish each binary gzipped (`clipsync-<target>.gz`) beside
 the archives, so the agent needs `zlib` and no archive reader.
+
+**And signed.** The checksums come from the same release as the binary, so
+whoever swaps one can swap the other. So the release workflow signs
+`SHA256SUMS` with an Ed25519 key, and every agent carries the public half
+(`apps/agent/release-key.pub`) and refuses a release that isn't signed by it,
+before fetching anything else. Nothing at run time names another key, and a
+release build without one fails.
+
+The private key is a secret of the repository's `release` environment, which
+only the workflow of a `v*` tag may use, in a job that does nothing but sign.
+On the owner's own computer it would survive a stolen GitHub account; there,
+it doesn't, and that was chosen to keep a release down to pushing a tag. It
+stops files swapped or added after publishing, and a release made by anything
+that can write releases but not push a tag. It does not stop someone who can
+push a tag, since the tag brings its own workflow: that is for tag protection
+to stop.
+
+`scripts/new-release-key.mjs` makes the key. The file may hold several, and
+replacing one takes two releases: one signed by the old key that carries both,
+then the first signed by the new. An agent that skipped the first can't take
+the second, and is reinstalled by hand, as is every agent if the key is lost.
+A fork that publishes releases needs a key of its own. The installers don't
+check the signature: nothing they can rely on being there can.
 
 **Swapped by rename, restarted by the supervisor.** The new binary is written
 beside the old and renamed over it, then the agent exits 75, and systemd,
@@ -1335,10 +1426,14 @@ would add an image registry and a second way to run the server, unlike
 the one every self-hoster gets. Node itself comes from nodejs.org, checked
 against its `SHASUMS256.txt`, not from Ubuntu's archive, which trails it.
 
-**The CI key can do one thing.** It logs in as `clipsync-deploy`, whose
-only sudo rule is `/usr/local/sbin/clipsync-deploy`. A key with an admin
-login would hand every other app on the machine to whoever reads the
-repository's secrets. The deploy job gives the secrets only to the steps
+**The CI key can do one thing.** It connects as `clipsync-deploy`, whose
+only sudo rule is `/usr/local/sbin/clipsync-deploy`, and its line in
+`authorized_keys` runs one fixed command whatever the client asks for: take
+a build on standard input and hand it to that script. The line also turns
+off forwarding, which would otherwise reach every port the machine keeps on
+loopback. A key with an admin login, or just a shell, would hand part of
+every other app on the machine to whoever reads the repository's secrets.
+Running setup.sh again puts the same limits on a key installed before them. The deploy job gives the secrets only to the steps
 that use them, not to the job, so `npm ci`'s install scripts never see the
 key. Staging deploys beside the Worker's production deploy, not before it:
 they are different targets, and neither should hold the other up.
@@ -1934,7 +2029,9 @@ Choices:
   invite's claim would only duplicate that.
 
 The invite still lasts five minutes and works once. The panel counts down,
-and offers a new code once it has expired.
+and offers a new code once it has expired. Each code takes the passphrase,
+typed in the browser that shows it and not on the phone: that browser can't
+read its own vault key (§20).
 
 ## 53. The docs are static pages the server serves at /docs
 
@@ -2081,12 +2178,17 @@ nothing afterwards.
 **The re-key carries them forward.** The device running it holds both keys, so
 it checks each voucher under the old one and makes the next under the new.
 Without that, a device that slept through one re-key would have none at the
-next. A key it can't check gets no new voucher, and that device makes its own
-when it picks the re-key up.
+next.
 
-**Published first, relied on later.** The web app updates when the server
-deploys, agents when a release is tagged. So clients publish vouchers first,
-and re-keys come to rely on them once every device has had time to update.
+**A key without a voucher gets nothing.** v0.9.0 published vouchers and relied
+on none, because agents update only when a release is tagged. Re-keys now seal
+only to keys the device running them can check, and name the devices left out
+before asking for a yes. Starting ClipSync on such a device publishes its
+voucher, so it can be included instead of enrolled again.
+
+**A recovery key without one stops the re-key.** Sealing to it would trust the
+server's word. Leaving it behind would take away the way back in, just when
+someone has lost a device. So the owner makes a new recovery key first.
 
 Traps:
 - An older client registers its key on every start and sends no voucher. That
@@ -2096,7 +2198,7 @@ Traps:
   voucher is for the old epoch and must not replace the one the re-key made,
   so the request names the epoch and the server keeps only the current one's.
 - A recovery key made before this has no voucher, and devices must not add one
-  later. Making a new recovery key gives it one.
+  later: they would be vouching for whatever the server lists.
 
 ## 57. A link carries a secret as well as a key
 
@@ -2146,17 +2248,23 @@ is left out and named afterwards; one revoked in between is dropped.
 anything but yes. That breaks a script that only set `CLIPSYNC_PASSPHRASE`; it
 has to add `--yes`, which is the point of asking.
 
-## 59. A wrapped key will name its account and epoch
+## 59. A wrapped key names its account and epoch
 
 `k1.` seals the vault key under the passphrase and says nothing about which
 key it is. `k2.` is the same seal with the account id and the epoch as
 AES-GCM's associated data, so it opens only as the key it was made as.
 
-**This release reads `k2.` and still writes `k1.`.** An account has one wrapped
-key for all its devices, so the first `k2.` written would lock out any agent
-that can't read one, the next time it needs the passphrase. The web app
-updates with the server; agents update when a release is tagged. Writing
-starts one release later, and the server accepts both from now on.
+**v0.9.0 read `k2.`; writing it came after.** An account has one wrapped key
+for all its devices, so the first `k2.` written locks out any agent that can't
+read one, the next time it needs the passphrase. The web app updates with the
+server; agents update when a release is tagged. An account's key becomes a `k2.`
+at its next passphrase change, recovery or re-key.
+
+**Nothing turns a `k1.` into a `k2.` on its own word.** A `k1.` opens as any
+epoch's, so an outdated one would be sealed as the current one for good. A
+passphrase change therefore checks that the key it opened is the one the device
+holds, as a re-key does. Unlocking on a new device has nothing to check it
+against, and leaves it as it is.
 
 **Unlocking takes the account's details whole.** `unlockVault` is given the
 credentials, or the account id with a fresh `api.vaultKey()`, instead of the
@@ -2167,20 +2275,20 @@ Trap: `k1.` stays readable, so a client can't yet tell a key of an earlier
 epoch from the current one. That needs `k1.` refused, which can follow only
 when no account has one left.
 
-## 60. A re-key's copies will be sealed from the key they replace
+## 60. A re-key's copies are sealed from the key they replace
 
-A re-key seals the new vault key to each device's public key (`d1.`). `d2.`
-adds one input to that seal, a key derived from the vault key being replaced.
+A re-key seals the new vault key to each device's public key. That was `d1.`;
+`d2.` adds one input to that seal, a key derived from the vault key being replaced.
 Both ends hold that key and the server doesn't, so a copy that opens was made
 by a device of the account.
 
 **It goes in as HKDF's salt**, as a link's secret does (§57), rather than as a
 separate MAC. There is one check instead of two, and none to forget.
 
-**This release reads `d2.` and still writes `d1.`**, for the reason in §59: a
-device that can't read its copy has to be enrolled again. The server takes
-both. Refusing `d1.` comes after writing `d2.`, and needs the server to turn
-away re-keys from clients that would still write it.
+**Devices take nothing else.** v0.9.0 read both, so that agents had time to
+update. The server turns away a re-key that brings a `d1.`: the client making
+it is older, and every other device would refuse its copy. A device that had
+not yet picked up a `d1.` when it was updated has to be enrolled again.
 
 **The server keeps each device's last sixteen copies.** It used to keep only
 the newest, which was enough when each stood alone. A `d2.` copy opens only
@@ -2189,9 +2297,6 @@ all three in turn. It gets the keys in between as well, and can read clips
 that were not yet moved to the newest one.
 
 Traps:
-- A copy in the middle that doesn't open is skipped, not fatal. The one after
-  may be a `d1.`, which needs no earlier key. Only the current epoch's copy has
-  to open.
 - The recovery key's copy stays `d1.`. It is opened from the recovery key
   alone, by someone who has no earlier vault key.
 
@@ -2278,6 +2383,15 @@ normally given. An IPv4 address written as IPv6 counts as the IPv4 one.
 **Deletion codes: five a day.** Each allows five guesses. The passphrase
 confirms a deletion too, so running out never leaves the owner without a way.
 
+**Other codes: ten a day to one address.** Signing up, and changing an account's
+address, mail a code to any address typed in. One a minute was still 1,440 mails
+a day to somebody who never asked, and 7,200 guesses at a code. The count is the
+recipient's, over both routes and every account, and `a+b@` counts as `a@`. It
+has to outlive the code, which the purge clears within the hour so as not to
+keep addresses, so it is stored under an HMAC of the address. Somebody can use
+up another person's ten; the last code sent still works, and an invite needs
+none. Many addresses mailed once each are held back only by the rate limits.
+
 ## 64. A secret outside the database protects passphrases in it
 
 Two columns can check a guess at a passphrase: the wrapped vault key and the
@@ -2352,10 +2466,12 @@ guess against. New settings are a new name. A client that doesn't know a name
 asks to be updated instead of calling the passphrase wrong, and the server
 refuses to store one it doesn't know.
 
-**Nothing chooses Argon2id yet.** Agents already released can't read it, and
-would tell their owners the passphrase was wrong. So this reads it everywhere
-first, as §59 and §60 did for keys. After a release, new and changed
-passphrases move to it. Until then a passphrase change keeps the account's own.
+**A passphrase chosen now goes through Argon2id**: a new account's, a changed
+one, and one reset with the recovery key or by the operator. v0.9.0 read it and
+chose nothing, as in §59 and §60, because an agent that can't read it tells its
+owner the passphrase is wrong. An older passphrase stays on PBKDF2 until it is
+changed. Moving it over at sign-in would let a server ask for one derivation and
+get the other as well.
 
 **An enrolled device asks for the KDF each time** and doesn't keep it, because
 another device may have changed the passphrase since. A client from before this
@@ -2367,12 +2483,17 @@ and still not JavaScript from a string. It is loaded only for an account that
 uses it. A test holds it to what Node's own implementation gives.
 
 Trap: the Worker can't run it, because its runtime compiles no WebAssembly from
-bytes. The server never derives anything, but Worker tests that go through the
-real client must stay on PBKDF2. The end-to-end suite covers Argon2id.
+bytes. The server never derives anything, but the Worker tests go through the
+real client, so they swap hash-wasm for a stand-in. The end-to-end suite uses
+the real one.
 
-Trap: `POST /api/signin/salt` answers for addresses with no account (§62). It
-says PBKDF2, as every account does today. Once some use Argon2id, that answer
-has to be shared out between the two, or it gives the others away.
+**Sign-in's answer for an address with no account** (§62) names a KDF too. It is
+drawn from the address, and says Argon2id as often as the accounts do. A fixed
+answer, or a fixed half, would tell some accounts from strangers. With the
+accounts' own share it can't: when one account is all there is, everybody gets
+that account's answer. As accounts move over, so do the stand-ins, and never
+back, except when accounts are deleted. It is drawn apart from the stand-in
+salt, because that is public and would show which addresses are made up.
 
 A server can still tell a client "PBKDF2" for an account that uses Argon2id and
 be sent a proof that is easier to guess from. That is no worse than before, and
@@ -2456,3 +2577,22 @@ say all is well. And it adds an inline script to every page. The policy
 allows no inline script, so that one never runs, and the check lets it pass
 only under exactly our policy. Bot Fight Mode can't be skipped for one
 hostname, so it has to be off for the zone.
+
+## 70. Enrolling a machine again replaces its device
+
+Signing in, linking or pairing on a machine that was enrolled already wrote a
+new config over the old one. The old device's token and keys went with the
+file, but the server still listed it: it took one of the plan's places, and was
+handed the new key at every re-key. How the machine receives files was
+forgotten too.
+
+Now the new device keeps those settings, and the one it replaced is signed out
+with its own token (`enrol.ts`). That happens after the background service has
+moved over, or the service would see itself revoked and say so. A failure is
+reported, not fatal: the new device already works.
+
+A device of *another* account, or on another server, is left signed in, with a
+note saying so. Someone moving between accounts asked for a new sign-in here,
+not for a sign-out there. The tray panel's own credentials are dropped in that
+case, because it checks only which server they are for, and would go on showing
+the first account.

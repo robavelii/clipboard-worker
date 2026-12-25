@@ -23,6 +23,7 @@ beforeEach(async () => {
       "link_requests",
       "invites",
       "email_codes",
+      "mail_counts",
       "deletion_codes",
       "email_changes",
       "signup_invites",

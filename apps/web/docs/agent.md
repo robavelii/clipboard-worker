@@ -13,11 +13,13 @@ installed (on Linux, a clipboard tool; see below).
 ## Install
 
 ```bash
-curl -fsSL https://clip.rfh.et/install.sh | sh        # Linux, macOS
+# Linux, macOS
+curl -fsSL https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.sh | sh
 ```
 
 ```powershell
-irm https://clip.rfh.et/install.ps1 | iex             # Windows, in PowerShell
+# Windows, in PowerShell
+irm https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.ps1 | iex
 ```
 
 The installer downloads the release for this machine, checks it against the
@@ -30,13 +32,19 @@ It reads a few settings from the environment:
 
 | Variable | Does |
 | --- | --- |
+| `CLIPSYNC_URL` | your own server, instead of `https://clip.rfh.et` |
 | `CLIPSYNC_VERSION` | install this release tag instead of the newest |
 | `CLIPSYNC_LINK=0` | install now, run `clipsync link` later |
 | `CLIPSYNC_DOWNLOAD_BASE` | download from a mirror of the release files |
 
 ```bash
-curl -fsSL https://clip.rfh.et/install.sh | CLIPSYNC_LINK=0 sh
+curl -fsSL https://raw.githubusercontent.com/robavelii/clipboard-worker/main/scripts/install.sh | CLIPSYNC_LINK=0 sh
 ```
+
+The command fetches the installer from GitHub, where the releases are, so
+setting up a computer never runs code from the server. A server also serves it,
+at `/install.sh` and `/install.ps1`, with its own address filled in: that is
+shorter to type for a server you run yourself.
 
 ### Supported systems
 
@@ -55,6 +63,15 @@ sha256sum --ignore-missing -c SHA256SUMS
 tar -xzf clipsync-linux-x64.tar.gz
 ./clipsync link --url https://clip.rfh.et
 ./clipsync install
+```
+
+Releases after v0.9.0 also carry a signed record of which commit and workflow
+built each file. The checksums only catch a damaged download; this catches a file
+that was swapped after it was built. With the
+[GitHub CLI](https://cli.github.com) (2.49 or later):
+
+```bash
+gh attestation verify clipsync-linux-x64.tar.gz --repo robavelii/clipboard-worker
 ```
 
 The macOS builds are signed ad hoc, not notarised. A copy downloaded with a
@@ -148,7 +165,8 @@ If the agent picks the wrong one, set `CLIPSYNC_CLIPBOARD` to `wayland`, `x11`,
 A release installed as a service keeps itself current. A minute after it
 starts, and then daily, it checks for a newer release, downloads it, checks it
 against `SHA256SUMS`, runs it once to confirm it is that release, and restarts
-onto it.
+onto it. Agents after v0.9.0 carry the public half of the key that signs
+releases, and refuse one it didn't sign.
 
 ```bash
 clipsync update       # check now

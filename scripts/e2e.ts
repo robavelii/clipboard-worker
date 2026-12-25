@@ -130,7 +130,7 @@ check("vault key is available after bootstrap", Boolean(vaultKey));
 
 const storedVault = await pcApi.vaultKey();
 check("server stores only the wrapped vault key",
-  Boolean(storedVault.wrappedVaultKey?.startsWith("k1.")) &&
+  Boolean(storedVault.wrappedVaultKey?.startsWith("k2.")) &&
   !storedVault.wrappedVaultKey!.includes(vaultKey),
   "raw vault key leaked to the server!");
 
@@ -400,7 +400,7 @@ console.log("\n--- passphrase authority ---");
 // Holding the key is enough to wrap it under a passphrase of its own.
 const hijack = await openVault("the phone's own passphrase", phone.credentials.kdfSalt);
 const hijackBody = {
-  wrappedVaultKey: await wrapVaultKey(hijack.kek, phone.vaultKey),
+  wrappedVaultKey: await wrapVaultKey(hijack.kek, phone.vaultKey, { account: pc.userId, epoch: EPOCH }),
   authHash: await authHashOf(hijack.authProof),
 };
 await expectStatus("a device without the passphrase cannot replace it",
@@ -413,13 +413,13 @@ check("the owner's passphrase still unlocks after the attempt",
 
 let wrongCurrentRefused = false;
 try {
-  await changePassphrase(pcApi, { account: pc.userId, kdfSalt: pc.kdfSalt }, "not the current one", "anything else");
+  await changePassphrase(pcApi, { account: pc.userId, kdfSalt: pc.kdfSalt, ring: ringOf(vaultKey, EPOCH) }, "not the current one", "anything else");
 } catch { wrongCurrentRefused = true; }
 check("changing the passphrase needs the current one", wrongCurrentRefused);
 
 console.log("\n--- passphrase rotation ---");
 
-await changePassphrase(pcApi, { account: pc.userId, kdfSalt: pc.kdfSalt }, PASS, "a brand new passphrase");
+await changePassphrase(pcApi, { account: pc.userId, kdfSalt: pc.kdfSalt, ring: ringOf(vaultKey, EPOCH) }, PASS, "a brand new passphrase");
 const afterRotation = await pcApi.vaultKey();
 
 const withNew = await unlockVault(pcApi, "a brand new passphrase", { ...pc, ...afterRotation });
@@ -442,7 +442,7 @@ check("clips written before the change still decrypt", readBack.includes(TEXT),
 
 // Put the account back so the suite can be run twice in a row. Without this
 // the next run cannot unlock the vault it left behind.
-await changePassphrase(pcApi, { account: pc.userId, kdfSalt: pc.kdfSalt }, "a brand new passphrase", PASS);
+await changePassphrase(pcApi, { account: pc.userId, kdfSalt: pc.kdfSalt, ring: ringOf(vaultKey, EPOCH) }, "a brand new passphrase", PASS);
 const restored = await pcApi.vaultKey();
 check("the suite leaves the passphrase as it found it",
   (await unlockVault(pcApi, PASS, { ...pc, ...restored })).vaultKey === vaultKey);
@@ -619,6 +619,14 @@ check("a device registers its public key",
 await registerDeviceKey(linkedApi, linkedDevice.publicKey, {
   account: pc.userId, deviceId: linked.credentials.deviceId, ring: ringOf(linked.vaultKey, EPOCH) });
 
+// Its key is on the server's list, but no device of the account vouched for it.
+const unknownInvite = await createInvite(pcApi, BASE, vaultKey);
+const unknown = (await claimInvite(
+  new ApiClient(BASE), unknownInvite.inviteId, unknownInvite.secret, `unknown-${RUN}`, "other",
+)).credentials;
+const unknownApi = new ApiClient(BASE, unknown.token);
+await unknownApi.setDeviceKey({ publicKey: (await generateDeviceKeypair(false)).publicKey });
+
 const phoneSocket = new WebSocket(await phoneApi.syncUrl());
 const phoneReceived: ServerMessage[] = [];
 phoneSocket.addEventListener("message", (e) => {
@@ -650,6 +658,9 @@ check("a device without a device key is reported as left out",
 check("devices with a device key are not",
   !rekeyed.unsealed.some((d) =>
     d.id === phone.credentials.deviceId || d.id === linked.credentials.deviceId));
+check("a device whose key nobody vouched for gets nothing, and is reported",
+  rekeyed.unsealed.some((d) => d.id === unknown.deviceId) && (await unknownApi.sealedVaultKey()).sealed === null);
+await unknownApi.revokeSelf();
 check("the revoked device is not offered the new key",
   !rekeyed.unsealed.some((d) => d.id === laptop.deviceId));
 check("connected devices are told about the re-key",
@@ -672,7 +683,7 @@ check("the re-key vouches for an offline device's key under the new vault key",
 const linkedSealed = (await linkedApi.sealedVaultKey()).sealed!;
 let crossRefused = false;
 try {
-  await openVaultKeyForDevice(phoneDevice, phone.credentials.deviceId, NEXT, linkedSealed);
+  await openVaultKeyForDevice(phoneDevice, phone.credentials.deviceId, NEXT, linkedSealed, vaultKey);
 } catch { crossRefused = true; }
 check("one device's sealed copy does not open for another", crossRefused);
 
@@ -762,16 +773,17 @@ await expectStatus("the second account cannot read the first's clip", () => seco
 await expectStatus("the second account cannot revoke the first's device", () => revokeWithPassphrase(secondApi, pc.deviceId, OTHER_PASS), 404);
 check("the first account's device still works", (await pcApi.me()).deviceId === pc.deviceId);
 
-const { kdfSalt: secondSalt } = await new ApiClient(BASE).signinSalt(OTHER_EMAIL);
+const { kdfSalt: secondSalt, kdf: secondKdf } = await new ApiClient(BASE).signinSalt(OTHER_EMAIL);
 check("sign-in finds the second account's salt by email", secondSalt === second.kdfSalt);
+check("a new account's passphrase goes through Argon2id", secondKdf === ARGON2ID);
 await expectStatus("sign-in refuses the wrong passphrase", async () =>
   new ApiClient(BASE).signin({
     email: OTHER_EMAIL, deviceName: `wrong-${RUN}`, platform: "linux",
-    authProof: (await openVault("not the passphrase", secondSalt)).authProof,
+    authProof: (await openVault("not the passphrase", secondSalt, ARGON2ID)).authProof,
   }), 403);
 const signedIn = await new ApiClient(BASE).signin({
   email: OTHER_EMAIL, deviceName: `signed-in-${RUN}`, platform: "linux",
-  authProof: (await openVault(OTHER_PASS, secondSalt)).authProof,
+  authProof: (await openVault(OTHER_PASS, secondSalt, ARGON2ID)).authProof,
 });
 const signedInVault = await unlockVault(
   new ApiClient(BASE, signedIn.token), OTHER_PASS, signedIn,
@@ -780,25 +792,25 @@ check("the passphrase signs a new device into the second account, with its key",
   signedIn.userId === second.userId && signedInVault.vaultKey === secondVault.vaultKey);
 await new ApiClient(BASE, signedIn.token).revokeSelf();
 
-// From here on its passphrase goes through Argon2id (decisions §66), so each
-// thing a passphrase does below also shows that it asks the server which KDF.
-const viaArgon = await openVault(OTHER_PASS, secondSalt, ARGON2ID);
+// Put back to PBKDF2, as an account from before Argon2id has it (decisions
+// §66). Everything that takes the passphrase has to ask the server which.
+const viaPbkdf2 = await openVault(OTHER_PASS, secondSalt);
 await secondApi.putVaultKey({
-  wrappedVaultKey: await wrapVaultKey(viaArgon.kek, secondVault.vaultKey),
-  kdf: ARGON2ID,
-  authHash: await authHashOf(viaArgon.authProof),
-  authProof: (await openVault(OTHER_PASS, secondSalt)).authProof,
+  wrappedVaultKey: await wrapVaultKey(viaPbkdf2.kek, secondVault.vaultKey, { account: second.userId, epoch: 0 }),
+  kdf: null,
+  authHash: await authHashOf(viaPbkdf2.authProof),
+  authProof: (await openVault(OTHER_PASS, secondSalt, ARGON2ID)).authProof,
   keyEpoch: 0,
 });
-const argonDevice = await signIn({
-  baseUrl: BASE, email: OTHER_EMAIL, passphrase: OTHER_PASS, deviceName: `argon-${RUN}`, platform: "linux",
+const olderDevice = await signIn({
+  baseUrl: BASE, email: OTHER_EMAIL, passphrase: OTHER_PASS, deviceName: `older-${RUN}`, platform: "linux",
 });
-check("the passphrase signs in through Argon2id, to the same vault key", argonDevice.vaultKey === secondVault.vaultKey);
-await revokeWithPassphrase(secondApi, argonDevice.credentials.deviceId, OTHER_PASS);
-await expectStatus("and signs that device out again", () => new ApiClient(BASE, argonDevice.credentials.token).me(), 401);
-await changePassphrase(secondApi, { account: second.userId, kdfSalt: second.kdfSalt }, OTHER_PASS, "somewhere in between");
-await changePassphrase(secondApi, { account: second.userId, kdfSalt: second.kdfSalt }, "somewhere in between", OTHER_PASS);
-check("changing the passphrase keeps Argon2id", (await secondApi.vaultKey()).kdf === ARGON2ID);
+check("a passphrase from before Argon2id still signs in, to the same vault key", olderDevice.vaultKey === secondVault.vaultKey);
+await revokeWithPassphrase(secondApi, olderDevice.credentials.deviceId, OTHER_PASS);
+await expectStatus("and signs that device out again", () => new ApiClient(BASE, olderDevice.credentials.token).me(), 401);
+await changePassphrase(secondApi, { account: second.userId, kdfSalt: second.kdfSalt, ring: ringOf(secondVault.vaultKey, 0) }, OTHER_PASS, "somewhere in between");
+await changePassphrase(secondApi, { account: second.userId, kdfSalt: second.kdfSalt, ring: ringOf(secondVault.vaultKey, 0) }, "somewhere in between", OTHER_PASS);
+check("changing the passphrase moves it to Argon2id", (await secondApi.vaultKey()).kdf === ARGON2ID);
 
 // The recovery key (decisions §48): the second account's passphrase is
 // forgotten, and the recovery key resets it without touching the vault key.
@@ -814,7 +826,7 @@ const recovered = await recoverAccount({
 });
 check("the recovery key opens the same vault key and enrols a device",
   recovered.vaultKey === secondVault.vaultKey && recovered.credentials.userId === second.userId);
-check("recovery keeps Argon2id", recovered.credentials.kdf === ARGON2ID);
+check("recovery leaves it on Argon2id", recovered.credentials.kdf === ARGON2ID);
 await expectStatus("after recovery the old passphrase signs nothing in", async () =>
   new ApiClient(BASE).signin({
     email: OTHER_EMAIL, deviceName: `old-pass-${RUN}`, platform: "linux",

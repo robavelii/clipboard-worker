@@ -9,15 +9,15 @@ import {
   authHashOf,
   DeviceSealError,
   generateVaultKey,
-  openVault,
   openVaultKeyForDevice,
   sealForRecovery,
   sealVaultKeyForDevice,
-  unwrapVaultKey,
   verifyKeyVoucher,
   vouchForKey,
   wrapVaultKey,
   type DeviceKeypair,
+  type HeldVaultKey,
+  type VaultKey,
   type VouchedKey,
 } from "@clipsync/crypto";
 import {
@@ -27,6 +27,7 @@ import {
 } from "@clipsync/protocol";
 import { ApiRequestError, type ApiClient } from "./index";
 import { recoveryKeyOf, recoveryPublicKey } from "./recovery";
+import { openHeldVault, type VaultContext } from "./vault";
 import {
   currentKey,
   readClip,
@@ -36,6 +37,14 @@ import {
   withKey,
   type VaultRing,
 } from "./ring";
+
+export type { VaultContext } from "./vault";
+
+/**
+ * Turns a new vault key into the form this device holds its keys in. Needed
+ * only by one that holds them locked, which must not keep the key itself.
+ */
+export type Keep<K> = (vaultKey: VaultKey) => K | Promise<K>;
 
 /** A device's public key, as its voucher names it. */
 function deviceKeyOf(account: string, deviceId: string, epoch: number, publicKey: string): VouchedKey {
@@ -51,7 +60,7 @@ function deviceKeyOf(account: string, deviceId: string, epoch: number, publicKey
 export async function registerDeviceKey(
   api: ApiClient,
   publicKey: string,
-  { account, deviceId, ring }: { account: string; deviceId: string; ring: VaultRing },
+  { account, deviceId, ring }: { account: string; deviceId: string; ring: VaultRing<HeldVaultKey> },
 ): Promise<boolean> {
   const epoch = ring.current;
   const voucher = await vouchForKey(currentKey(ring), deviceKeyOf(account, deviceId, epoch, publicKey));
@@ -76,38 +85,68 @@ export class NoSealedKeyError extends Error {
 
 /**
  * Pick up a re-key: fetch this device's sealed copy of the current vault key
- * and add it to the ring, with those of any re-keys missed on the way, which
- * a "d2." copy can't be opened without. Returns the ring as it was when there is nothing
- * newer. Then vouches for this device's key under the new one, which the
- * device that ran the re-key may not have been able to do.
+ * and add it to the ring, with those of any re-keys missed on the way: each
+ * copy opens only with the key before it. Returns the ring as it was when
+ * there is nothing newer.
+ *
+ * `store`, for a device that must not leave its copies on the server, saves
+ * the ring; if it resolves true, they are deleted (decisions §20). It is
+ * called only while there are some, even when the ring is not new.
  */
-export async function refreshVaultRing(
+export function refreshVaultRing(
   api: ApiClient,
   keypair: DeviceKeypair | null,
   deviceId: string,
   ring: VaultRing,
   account: string,
-): Promise<VaultRing> {
+): Promise<VaultRing>;
+export function refreshVaultRing<K extends HeldVaultKey>(
+  api: ApiClient,
+  keypair: DeviceKeypair | null,
+  deviceId: string,
+  ring: VaultRing<K>,
+  account: string,
+  keep: Keep<K>,
+  store?: (ring: VaultRing<K>) => Promise<boolean>,
+): Promise<VaultRing<K>>;
+export async function refreshVaultRing<K extends HeldVaultKey>(
+  api: ApiClient,
+  keypair: DeviceKeypair | null,
+  deviceId: string,
+  ring: VaultRing<K>,
+  account: string,
+  keep: Keep<K> = (vaultKey) => vaultKey as K,
+  store?: (ring: VaultRing<K>) => Promise<boolean>,
+): Promise<VaultRing<K>> {
   const { epoch, sealed, earlier = [] } = await api.sealedVaultKey();
-  if (ring.keys[String(epoch)]) return ring;
+  // Best effort: a server from before this has no such route, and what stays
+  // is asked about again at the next start.
+  const collected = async (held: VaultRing<K>) => {
+    if (store && (sealed || earlier.length) && (await store(held))) {
+      await api.forgetSealedKeys(epoch).catch(() => undefined);
+    }
+    return held;
+  };
+  if (ring.keys[String(epoch)]) return collected(ring);
   if (!sealed || !keypair) throw new NoSealedKeyError(epoch);
   const missed = earlier.filter((copy) => copy.epoch > ring.current && copy.epoch < epoch);
   let next = ring;
   for (const copy of [...missed, { epoch, sealed }]) {
     try {
       const previousKey = next.keys[String(copy.epoch - 1)];
-      next = withKey(next, copy.epoch, await openVaultKeyForDevice(keypair, deviceId, copy.epoch, copy.sealed, previousKey));
+      const opened = await openVaultKeyForDevice(keypair, deviceId, copy.epoch, copy.sealed, previousKey);
+      next = withKey(next, copy.epoch, await keep(opened));
     } catch (err) {
       // Not one this device can open: sealed to a keypair it no longer has (a
       // browser that lost its IndexedDB, a config rewritten since), or not
-      // from the key it holds. Only the last one has to open.
+      // from the key it holds. The last one then doesn't open either.
       if (!(err instanceof DeviceSealError)) throw err;
     }
   }
   if (next.current !== epoch) throw new NoSealedKeyError(epoch);
   // Best effort: the key is what matters, and each start registers it again.
   await registerDeviceKey(api, keypair.publicKey, { account, deviceId, ring: next }).catch(() => undefined);
-  return next;
+  return collected(next);
 }
 
 export interface ReencryptResult {
@@ -125,16 +164,9 @@ export interface ReencryptResult {
  * device racing this one moves nothing twice. Passes repeat until one moves
  * nothing, because a clip bumped to the top mid-run lands behind the cursor.
  */
-export interface VaultContext {
-  /** The account id envelopes are bound to (credentials' userId). */
-  account: string;
-  kdfSalt: string;
-  ring: VaultRing;
-}
-
 export async function reencryptHistory(
   api: ApiClient,
-  { account, kdfSalt, ring }: VaultContext,
+  { account, kdfSalt, ring }: VaultContext<HeldVaultKey>,
   onProgress?: (reencrypted: number) => void,
 ): Promise<ReencryptResult> {
   const keys = await ringKeysFrom(ring, kdfSalt);
@@ -190,16 +222,39 @@ type KeyedDevice = Device & { publicKey: string };
 
 /**
  * Who a re-key would give the new vault key to, for a person to look over
- * first, and who would have to be added again.
+ * first, and who it would leave out. A device's key counts only with a
+ * voucher from the current vault key (decisions §56). One that is left out
+ * for want of it publishes a voucher the next time it runs.
  */
-export function rekeyRecipients(devices: Device[]): { receive: KeyedDevice[]; left: Device[] } {
+export async function rekeyRecipients(
+  devices: Device[],
+  { account, ring }: Pick<VaultContext<HeldVaultKey>, "account" | "ring">,
+): Promise<{ receive: KeyedDevice[]; left: Device[] }> {
+  const held = currentKey(ring);
+  const vouched = await Promise.all(
+    devices.map(
+      async (d) =>
+        Boolean(d.publicKey) &&
+        verifyKeyVoucher(held, deviceKeyOf(account, d.id, ring.current, d.publicKey!), d.keyVoucher),
+    ),
+  );
   return {
-    receive: devices.filter((d): d is KeyedDevice => Boolean(d.publicKey)),
-    left: devices.filter((d) => !d.publicKey),
+    receive: devices.filter((d, i): d is KeyedDevice => vouched[i]!),
+    left: devices.filter((_, i) => !vouched[i]),
   };
 }
 
-export interface RekeyOptions {
+/** The account's recovery key has no voucher, so it may not be the owner's. */
+export class UnknownRecoveryKeyError extends Error {
+  constructor() {
+    super(
+      "this device can't check that the account's recovery key is yours (it may have been made by an older version) -- " +
+        "make a new recovery key, then re-key: Settings > Security in the web app, or `clipsync recovery new`",
+    );
+  }
+}
+
+export interface RekeyOptions<K extends HeldVaultKey = VaultKey> {
   /**
    * The devices the person was shown and agreed to (decisions §58). The new
    * key goes to these and no others, whatever the server lists by then.
@@ -210,12 +265,12 @@ export interface RekeyOptions {
    * here: re-encryption can take a while, and a device that loses the new
    * key before it finishes has to fetch its sealed copy back.
    */
-  onRotated?: (ring: VaultRing) => void | Promise<void>;
+  onRotated?: (ring: VaultRing<K>) => void | Promise<void>;
   onProgress?: (reencrypted: number) => void;
 }
 
-export interface RekeyResult extends ReencryptResult {
-  ring: VaultRing;
+export interface RekeyResult<K extends HeldVaultKey = VaultKey> extends ReencryptResult {
+  ring: VaultRing<K>;
   epoch: number;
   /** Active devices that got no copy of the new key: enrol them again. */
   unsealed: Device[];
@@ -226,31 +281,40 @@ export interface RekeyResult extends ReencryptResult {
  *
  * Needs the passphrase: the new key is wrapped under it, and the server
  * accepts the rotation only with its proof. Every device the person agreed to
- * gets the new key sealed to it, if it is still active and still has the
- * public key it had then. The other active ones are reported back.
+ * gets the new key sealed to it, if it is still active, still has the public
+ * key it had then, and that key is vouched for. The other active ones are
+ * reported back. A recovery key without a voucher stops the re-key, before
+ * anything is sent: the new key must not go to it, and leaving it behind
+ * unsaid would cost the owner their way back in.
  */
-export async function rekeyVault(
+export function rekeyVault(
   api: ApiClient,
-  { account, kdfSalt, ring }: VaultContext,
+  context: VaultContext,
   passphrase: string,
-  { devices: agreed, onRotated, onProgress }: RekeyOptions,
-): Promise<RekeyResult> {
-  const { wrappedVaultKey, keyEpoch, kdf } = await api.vaultKey();
-  if (!wrappedVaultKey) {
-    throw new Error("this account has no wrapped vault key yet -- unlock it once first");
-  }
-  if (keyEpoch !== ring.current) {
-    throw new Error(
-      `this device is on epoch ${ring.current} but the vault is at ${keyEpoch} -- ` +
-        "it has missed a re-key; restart it to pick the key up first",
-    );
+  options: RekeyOptions,
+): Promise<RekeyResult>;
+export function rekeyVault<K extends HeldVaultKey>(
+  api: ApiClient,
+  context: VaultContext<K>,
+  passphrase: string,
+  options: RekeyOptions<K> & { keep: Keep<K> },
+): Promise<RekeyResult<K>>;
+export async function rekeyVault<K extends HeldVaultKey>(
+  api: ApiClient,
+  { account, kdfSalt, ring }: VaultContext<K>,
+  passphrase: string,
+  { devices: agreed, onRotated, onProgress, keep = (vaultKey) => vaultKey as K }: RekeyOptions<K> & { keep?: Keep<K> },
+): Promise<RekeyResult<K>> {
+  // A wrong passphrase fails here, locally, before anything is sent.
+  const { opened, vaultKey, keyEpoch } = await openHeldVault(api, { account, kdfSalt, ring }, passphrase);
+  const recovery = await recoveryPublicKey(api);
+  if (
+    recovery &&
+    !(await verifyKeyVoucher(vaultKey, recoveryKeyOf(account, keyEpoch, recovery.publicKey), recovery.voucher))
+  ) {
+    throw new UnknownRecoveryKeyError();
   }
 
-  // A wrong passphrase fails here, locally, before anything is sent.
-  const opened = await openVault(passphrase, kdfSalt, kdf);
-  if ((await unwrapVaultKey(opened.kek, wrappedVaultKey, { account, epoch: keyEpoch })) !== currentKey(ring)) {
-    throw new Error("the passphrase opens a different vault key than this device holds");
-  }
   const authHash = await authHashOf(opened.authProof);
   // Accounts from before passphrase proofs register one first. Best effort:
   // a conflict surfaces as the rotation's own refusal.
@@ -259,45 +323,36 @@ export async function rekeyVault(
   const { devices } = await api.devices();
   const newKey = generateVaultKey();
   const toEpoch = keyEpoch + 1;
-  // A key vouched for under the old vault key is vouched for under the new
-  // one, so a device that is offline now still checks out at the next re-key.
-  const revouch = async (key: VouchedKey, voucher: string | null | undefined): Promise<{ voucher?: string }> =>
-    (await verifyKeyVoucher(currentKey(ring), key, voucher))
-      ? { voucher: await vouchForKey(newKey, { ...key, epoch: toEpoch }) }
-      : {};
   const agreedKeys = new Map(agreed.map((d) => [d.id, d.publicKey]));
+  const { receive } = await rekeyRecipients(devices, { account, ring });
+  // Each key is vouched for again under the new vault key, so a device that
+  // is offline now still checks out at the next re-key.
   const sealedKeys = await Promise.all(
-    rekeyRecipients(devices)
-      .receive.filter((d) => agreedKeys.get(d.id) === d.publicKey)
+    receive
+      .filter((d) => agreedKeys.get(d.id) === d.publicKey)
       .map(async (d) => ({
         deviceId: d.id,
-        sealed: await sealVaultKeyForDevice(
-          { deviceId: d.id, publicKey: d.publicKey },
-          toEpoch,
-          newKey,
-        ),
-        ...(await revouch(deviceKeyOf(account, d.id, keyEpoch, d.publicKey), d.keyVoucher)),
+        sealed: await sealVaultKeyForDevice({ deviceId: d.id, publicKey: d.publicKey }, toEpoch, newKey, vaultKey),
+        voucher: await vouchForKey(newKey, deviceKeyOf(account, d.id, toEpoch, d.publicKey)),
       })),
   );
 
   // The recovery key, if there is one, is sealed the new key too (decisions §48).
-  const recovery = await recoveryPublicKey(api);
-  const recoverySealed = recovery ? await sealForRecovery(recovery.publicKey, account, toEpoch, newKey) : undefined;
-  const recoveryVoucher = recovery
-    ? (await revouch(recoveryKeyOf(account, keyEpoch, recovery.publicKey), recovery.voucher)).voucher
-    : undefined;
+  const forRecovery = recovery && {
+    recoverySealed: await sealForRecovery(recovery.publicKey, account, toEpoch, newKey),
+    recoveryVoucher: await vouchForKey(newKey, recoveryKeyOf(account, toEpoch, recovery.publicKey)),
+  };
 
   const rotated = await api.rotateVault({
     fromEpoch: keyEpoch,
     authProof: opened.authProof,
     authHash,
-    wrappedVaultKey: await wrapVaultKey(opened.kek, newKey),
+    wrappedVaultKey: await wrapVaultKey(opened.kek, newKey, { account, epoch: toEpoch }),
     sealedKeys,
-    ...(recoverySealed ? { recoverySealed } : {}),
-    ...(recoveryVoucher ? { recoveryVoucher } : {}),
+    ...(forRecovery ?? {}),
   });
 
-  const next = withKey(ring, rotated.epoch, newKey);
+  const next = withKey(ring, rotated.epoch, await keep(newKey));
   await onRotated?.(next);
   const history = await reencryptHistory(api, { account, kdfSalt, ring: next }, onProgress);
   return {

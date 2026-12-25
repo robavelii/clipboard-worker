@@ -6,8 +6,8 @@ description: Four ways to join a device to your account, and when to use each.
 # Adding devices
 
 Every device of an account holds the same vault key. Adding one is a matter of
-getting that key to it safely. There are four ways, and the first two never
-ask anyone to type the passphrase.
+getting that key to it safely. There are four ways, and with the first two the
+new device never sees the passphrase.
 
 | Way | Best for | What you do |
 | --- | --- | --- |
@@ -18,8 +18,8 @@ ask anyone to type the passphrase.
 
 ## Scan a QR (phones and browsers)
 
-In the web app, choose **Add device**. A QR code appears, valid for five
-minutes. Point the phone's camera at it and open the link: the phone joins
+In the web app, choose **Add device** and enter your passphrase. A QR code
+appears, valid for five minutes. Point the phone's camera at it and open the link: the phone joins
 straight away, and the web app says so when it has.
 
 From a computer with the agent, the same code comes from:
@@ -48,7 +48,8 @@ clipsync link --url https://clip.rfh.et
 
 The one-line installer runs this for you. It prints a QR, a link and a
 twelve-digit code. On a device you already use, open the link (or scan the QR)
-and check that the code matches on both screens before you approve it.
+and check that the code matches on both screens before you approve it. The web
+app asks for your passphrase to approve; it isn't sent to the new computer.
 From another computer with the agent:
 
 ```bash

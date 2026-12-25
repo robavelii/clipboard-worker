@@ -27,7 +27,7 @@
 
 import { fromBase64Url, toBase64Url } from "./base64";
 import { createEcdhKeypair, CURVE } from "./ecdh";
-import { openVaultKeyForDevice, sealVaultKeyForDevice } from "./device";
+import { openAlone, sealAlone } from "./device";
 
 export const RECOVERY_KEY_PREFIX = "CSR1";
 export const RECOVERY_WRAP_PREFIX = "r1";
@@ -158,7 +158,7 @@ const sealId = (account: string) => `recovery:${account}`;
 
 /** Seal `vaultKey` (of `epoch`) to an account's recovery key. What a re-key does for it. */
 export function sealForRecovery(publicKey: string, account: string, epoch: number, vaultKey: string): Promise<string> {
-  return sealVaultKeyForDevice({ deviceId: sealId(account), publicKey }, epoch, vaultKey);
+  return sealAlone({ deviceId: sealId(account), publicKey }, epoch, vaultKey);
 }
 
 /** Everything the server needs to keep for a new recovery key, given the current vault key. */
@@ -205,5 +205,5 @@ export async function openRecovery(
     throw new RecoveryKeyError("that recovery key does not open this account");
   }
   const privateKey = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "ECDH", namedCurve: CURVE }, false, ["deriveBits"]);
-  return openVaultKeyForDevice({ privateKey, publicKey: material.publicKey }, sealId(account), material.epoch, material.sealed);
+  return openAlone({ privateKey, publicKey: material.publicKey }, sealId(account), material.epoch, material.sealed);
 }
