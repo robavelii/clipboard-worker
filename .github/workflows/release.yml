@@ -153,6 +153,10 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then export DISPLAY=:99 WAYLAND_DISPLAY=; fi
           npm test -w @clipsync/agent -- test/native-clipboard.test.ts
+      # Which process a pid belongs to, asked as `clipsync uninstall` asks it.
+      - name: Stop only our own process
+        if: runner.os == 'Windows'
+        run: npm test -w @clipsync/agent -- test/windows-stop.test.ts
       # An archive for people and installers, and the bare binary gzipped for
       # `clipsync update`, which needs no archive reader.
       - name: Archive

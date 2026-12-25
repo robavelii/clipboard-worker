@@ -1003,7 +1003,9 @@ which Windows is removing.
 
 **No orphans.** Ending the task ends conhost, which need not take its
 descendants with it, so the supervisor records its pid for `uninstall` to
-stop. The agent runs with its stdin piped from the supervisor and exits
+stop. A supervisor cut off by a power loss leaves that file behind, and Windows
+reuses pids, so the process is stopped only if its command line is still
+`clipsync supervise`. The agent runs with its stdin piped from the supervisor and exits
 when that pipe closes, so however the supervisor dies, nothing is left
 syncing on its own.
 
