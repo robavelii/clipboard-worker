@@ -72,7 +72,38 @@ Secrets, set with `npx wrangler secret put <name> --config apps/worker/wrangler.
 | Secret | |
 | --- | --- |
 | `ADMIN_SECRET` | enrols the first device, mints invites |
+| `AT_REST_KEY` | protects passphrases if the database is copied; see below |
 | `SMTP_USER`, `SMTP_PASSWORD` | mail credentials |
+
+## The at-rest key
+
+Set `AT_REST_KEY` and a copy of the D1 database can't be used to guess
+passphrases. Make one, and save it in your password manager, because Cloudflare
+won't show it again:
+
+```bash
+openssl rand -base64 32
+```
+
+Then paste it when asked by:
+
+```bash
+npx wrangler secret put AT_REST_KEY --config apps/worker/wrangler.jsonc
+```
+
+New sign-ups and passphrase changes are protected at once, and the accounts
+already there within the hour. D1's Time Travel can still restore the database
+as it was before, for up to 30 days.
+
+Keep a copy of the key somewhere other than the server and its backups. If it is
+lost, devices that are unlocked keep syncing, but nobody can sign in, enrol a device with a pairing
+code, link or invite, change a passphrase or re-key. Each account then needs its
+passphrase reset, with its recovery key or with `clipsync passphrase --reset`
+from one of its devices. The key can't be changed later without the same resets.
+
+Database copies made before it was set still hold the unprotected form. If one
+may have leaked, change that account's passphrase and
+[re-key](passphrase-and-recovery.md#re-keying-after-a-revoke).
 
 ## Deploying from CI
 

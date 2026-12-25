@@ -9,6 +9,8 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 /**
  * Where a standalone agent looks for newer releases of itself: the GitHub
@@ -31,4 +33,26 @@ export function buildId() {
   } catch {
     return "unknown";
   }
+}
+
+/** The public halves of the keys that sign releases, in PEM form. */
+export const releaseKeyFile = fileURLToPath(new URL("../apps/agent/release-key.pub", import.meta.url));
+
+/** The keys in a file of PEM blocks, one after another. */
+export function splitKeys(pem) {
+  return pem.match(/-----BEGIN PUBLIC KEY-----[^-]+-----END PUBLIC KEY-----/g) ?? [];
+}
+
+/**
+ * The keys an agent accepts its next release from, baked in at build time
+ * (decisions §34). CLIPSYNC_RELEASE_KEYS names another file, for a test build
+ * that updates from releases of its own. A release built with none would
+ * refuse every later one, so it isn't built.
+ */
+export function releaseKeys(build = buildId(), file = process.env.CLIPSYNC_RELEASE_KEYS || releaseKeyFile) {
+  const keys = existsSync(file) ? readFileSync(file, "utf8") : "";
+  if (/^v\d+\.\d+\.\d+$/.test(build) && splitKeys(keys).length === 0) {
+    throw new Error(`${build} has no release key in ${file}, so it could never update itself: see scripts/new-release-key.mjs`);
+  }
+  return keys;
 }

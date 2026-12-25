@@ -6,6 +6,9 @@
  * ClipSync in the system share sheet. It also receives what is shared, so
  * that nothing shared ever reaches the network before it is encrypted.
  *
+ * And it deletes the vault keys of tabs that have closed, which can't do that
+ * themselves (src/vaultStore.ts).
+ *
  * It deliberately does not cache. Clipboard history is ciphertext fetched with
  * a bearer token; putting any of it in a cache would outlive the tab that
  * holds the key, for no benefit.
@@ -83,5 +86,59 @@ async function stashShare(request) {
   } catch {
     // Still never forwarded: the page says it could not be received.
     return back("failed");
+  }
+}
+
+/*
+ * A closed tab's vault keys (decisions §20). The page says when it goes, and
+ * says the same when it reloads, so its entry is deleted only if nobody holds
+ * its lock both now and in a while. src/vaultStore.ts names the same database,
+ * store and locks, and does this too when a page opens.
+ */
+const VAULT_DB = "clipsync-vault";
+const VAULT_STORE = "rings";
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "clipsync:tab-closed") event.waitUntil(sweepClosedTabs().catch(() => undefined));
+});
+
+async function sweepClosedTabs() {
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  // The page says it is going while it still holds its lock.
+  await wait(2_000);
+  const before = await abandonedRings();
+  if (before.length === 0) return;
+  await wait(8_000);
+  // Reading the docs in that same tab: it may come back.
+  const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  if (pages.some((page) => new URL(page.url).pathname.startsWith("/docs"))) return;
+  for (const id of await abandonedRings()) {
+    if (before.includes(id)) await withRings("readwrite", (rings) => rings.delete(id));
+  }
+}
+
+async function abandonedRings() {
+  const { held } = await navigator.locks.query();
+  const names = new Set(held.map((lock) => lock.name));
+  const ids = await withRings("readonly", (rings) => rings.getAllKeys());
+  const entries = await withRings("readonly", (rings) => rings.getAll());
+  return ids.filter((id, i) => !entries[i]?.kept && !names.has(`clipsync-vault:${id}`));
+}
+
+async function withRings(mode, run) {
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open(VAULT_DB, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(VAULT_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const req = run(db.transaction(VAULT_STORE, mode).objectStore(VAULT_STORE));
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  } finally {
+    db.close();
   }
 }

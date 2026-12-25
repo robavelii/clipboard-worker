@@ -2,6 +2,7 @@
 
 import { createInterface, type Interface } from "node:readline";
 import { stdin, stdout } from "node:process";
+import { suggestPassphrase, weakness } from "@clipsync/client/passphrase";
 
 const CTRL_C = "\u0003";
 const CTRL_D = "\u0004";
@@ -100,15 +101,35 @@ export async function askSecret(question: string): Promise<string> {
 }
 
 /**
- * Asks twice and refuses to continue on a mismatch. A mistyped passphrase is
- * unrecoverable: it is the only key to the clipboard history.
+ * A new passphrase: the one suggested, or the owner's own if it is hard enough
+ * to guess. Asked for twice, because a mistyped one is unrecoverable: it is
+ * the only key to the clipboard history. At a terminal a refusal asks again; a
+ * script's answers can't change, so there it is an error.
+ *
+ * `known` is what a guesser would know, such as the account's address. With
+ * `mayExist` the account may turn out to have its passphrase already, so at a
+ * terminal a weak one is let through for the caller to check once it knows.
  */
-export async function askNewPassphrase(): Promise<string> {
-  const first = await askSecret("Encryption passphrase: ");
-  if (first.length < 8) {
-    throw new Error("passphrase must be at least 8 characters");
+export async function askNewPassphrase(
+  { known = [], mayExist = false }: { known?: string[]; mayExist?: boolean } = {},
+): Promise<string> {
+  const suggested = await suggestPassphrase();
+  console.log(`\nA passphrase nobody will guess:\n\n  ${suggested}\n`);
+  console.log(
+    mayExist
+      ? "For a new account, press Enter to use it, or type your own. If the account\nalready has a passphrase, type that."
+      : "Press Enter to use it, or type your own.",
+  );
+  for (;;) {
+    const typed = await askSecret("Encryption passphrase: ");
+    let problem = typed ? await weakness(typed, known) : null;
+    if (mayExist && stdin.isTTY) problem = null;
+    if (!problem) {
+      const again = await askSecret(typed ? "Confirm passphrase: " : "Save it somewhere safe, then type it here: ");
+      if (again === (typed || suggested)) return again;
+      problem = "passphrases do not match";
+    }
+    if (!stdin.isTTY) throw new Error(problem);
+    console.log(problem);
   }
-  const second = await askSecret("Confirm passphrase: ");
-  if (first !== second) throw new Error("passphrases do not match");
-  return first;
 }

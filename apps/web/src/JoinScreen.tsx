@@ -55,7 +55,7 @@ export function JoinScreen({
       );
 
       saveCredentials(credentials);
-      cacheEnrolmentKey(vaultKey, credentials.keyEpoch, stayUnlocked);
+      await cacheEnrolmentKey(vaultKey, credentials, stayUnlocked);
       // Drop the secret from the address bar so a screenshot or a shared
       // history entry cannot replay it.
       window.history.replaceState(null, "", "/");

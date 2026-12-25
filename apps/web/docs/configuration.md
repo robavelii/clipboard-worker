@@ -32,6 +32,7 @@ XDG_CONFIG_HOME=~/.config/clipsync-staging clipsync login --url https://staging.
 | `CLIPSYNC_WATCH` | `off` | poll the clipboard instead of listening for changes |
 | `CLIPSYNC_IMAGES` | `off` | don't sync copied images |
 | `CLIPSYNC_FILES` | `off` | don't send files copied in a file manager |
+| `CLIPSYNC_SECRETS` | `on` | send copies marked secret too, such as passwords from a password manager |
 | `CLIPSYNC_RECEIVE_FILES` | `on` | save other devices' files here, ready to paste |
 | `CLIPSYNC_RECEIVE_DIR` | a directory | where received files go |
 | `CLIPSYNC_AUTO_UPDATE` | `off` | stop the daily update check |
@@ -45,6 +46,7 @@ or your user environment on Windows.
 
 | Variable | Does |
 | --- | --- |
+| `CLIPSYNC_URL` | your own server, instead of `https://clip.rfh.et` |
 | `CLIPSYNC_VERSION` | install this release tag, not the newest |
 | `CLIPSYNC_LINK=0` | skip `clipsync link`; enrol later |
 | `CLIPSYNC_DOWNLOAD_BASE` | download from a mirror of the release files |
@@ -74,6 +76,7 @@ and can't be told to leave one status alone.
 | `CLIPSYNC_TRUST_PROXY=1` | `--trust-proxy` | off | take client address and scheme from `X-Forwarded-*` |
 | `CLIPSYNC_STORAGE_BYTES` | `--storage` | 5 GiB | most bytes of files to hold |
 | `CLIPSYNC_ADMIN_SECRET` | | `<data>/admin-secret` | the admin secret |
+| `CLIPSYNC_AT_REST_KEY` | | none | protects passphrases if the database is copied; see [Self-hosting](self-host.md#the-at-rest-key) |
 | `CLIPSYNC_SIGNUP` | | off | `open`: anyone with an email address can sign up |
 | `CLIPSYNC_SIGNUP_PLAN` | | `free` | the plan new accounts get |
 | `CLIPSYNC_SMTP_HOST`, `_PORT`, `_USER`, `_PASSWORD` | | port 465 | outgoing mail over TLS |

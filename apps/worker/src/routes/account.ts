@@ -23,15 +23,21 @@ import {
   type SetEmailRequest,
 } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
-import { toClip, toDevice, type ClipRow, type DeviceRow, type UserRow } from "../db";
+import { forStorage, openUser, provesPassphrase } from "../at-rest";
+import { assertKdf, toClip, toDevice, type ClipRow, type DeviceRow, type UserRow, WRAPPED_KEY_PATTERN } from "../db";
+import { forgetSignIns } from "../signin-attempts";
 import { sha256, timingSafeEqual } from "../ids";
 import { deleteBlobs } from "../r2";
 import { accountRecoveryRoutes } from "./recovery";
-import { rateLimit } from "../limits";
+import { passphraseLimit, rateLimit } from "../limits";
+import { storeCode } from "../mail-limit";
 import { requireEmail, sixDigits } from "./signup";
 
 const CODE_TTL_MS = 15 * 60 * 1000;
 const CODE_ATTEMPTS = 5;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Each allows CODE_ATTEMPTS guesses, so this is what limits guessing. */
+const DELETION_CODES_A_DAY = 5;
 const RESEND_AFTER_MS = 60 * 1000;
 
 /**
@@ -39,8 +45,9 @@ const RESEND_AFTER_MS = 60 * 1000;
  * while their ids can still be read; then the rows, in one batch: the user
  * row cascades to devices (and their sealed keys), clips, blobs, codes,
  * tickets, invites and usage. Approved link requests have no foreign key to
- * the account and can hold a sealed vault key, so they go by device. Last,
- * the sockets close: with the tokens already gone, nothing can reconnect.
+ * the account and can hold a sealed vault key, so they go by the device that
+ * approved. Last, the sockets close: with the tokens already gone, nothing can
+ * reconnect.
  */
 export async function deleteAccount(env: Env, userId: string): Promise<void> {
   const [devices, blobs] = await env.DB.batch([
@@ -51,7 +58,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
   await deleteBlobs(env, ((blobs?.results ?? []) as { id: string }[]).map((b) => b.id));
 
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM link_requests WHERE device_id IN (SELECT id FROM devices WHERE user_id = ?)").bind(userId),
+    env.DB.prepare("DELETE FROM link_requests WHERE approved_by IN (SELECT id FROM devices WHERE user_id = ?)").bind(userId),
     env.DB.prepare("DELETE FROM email_codes WHERE email = (SELECT email FROM users WHERE id = ?)").bind(userId),
     env.DB.prepare("DELETE FROM users WHERE id = ?").bind(userId),
   ]);
@@ -81,8 +88,8 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       throw new HTTPException(403, { message: "bad admin secret" });
     }
     const wrapped = body.wrappedVaultKey;
-    if (typeof wrapped !== "string" || !wrapped.startsWith("k1.") || wrapped.length > 512) {
-      throw new HTTPException(400, { message: "wrappedVaultKey must be a k1 envelope" });
+    if (typeof wrapped !== "string" || !WRAPPED_KEY_PATTERN.test(wrapped) || wrapped.length > 512) {
+      throw new HTTPException(400, { message: "wrappedVaultKey must be a k1 or k2 envelope" });
     }
     if (typeof body.authHash !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(body.authHash)) {
       throw new HTTPException(400, { message: "authHash must be a base64url SHA-256" });
@@ -90,12 +97,14 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     if (typeof body.keyEpoch !== "number" || !Number.isSafeInteger(body.keyEpoch) || body.keyEpoch < 0) {
       throw new HTTPException(400, { message: "keyEpoch must be a whole number" });
     }
+    const kdf = assertKdf(body.kdf);
     const { userId, deviceName } = c.var.device;
+    const store = await forStorage(c.env, userId, wrapped, body.authHash);
     const reset = await c.env.DB.prepare(
-      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?, signin_failures = 0, signin_window = NULL
+      `UPDATE users SET wrapped_vault_key = ?, auth_hash = ?, kdf = ?
         WHERE id = ? AND key_epoch = ? RETURNING email`,
     )
-      .bind(wrapped, body.authHash, userId, body.keyEpoch)
+      .bind(store.wrapped, store.authHash, kdf, userId, body.keyEpoch)
       .first<{ email: string | null }>();
     if (!reset) {
       return c.json<ApiError>(
@@ -103,6 +112,7 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         409,
       );
     }
+    if (reset.email) await forgetSignIns(c.env.DB, reset.email);
 
     if (c.env.MAILER && reset.email) {
       const mailer = c.env.MAILER;
@@ -159,12 +169,21 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
     const code = sixDigits();
     const now = Date.now();
     const stored = await c.env.DB.prepare(
-      `INSERT INTO deletion_codes (user_id, code_hash, sent_at, expires_at, attempts) VALUES (?1, ?2, ?3, ?4, 0)
-       ON CONFLICT(user_id) DO UPDATE SET code_hash = ?2, sent_at = ?3, expires_at = ?4, attempts = 0
-        WHERE deletion_codes.sent_at < ?5`,
+      `INSERT INTO deletion_codes (user_id, code_hash, sent_at, expires_at, attempts, day_start, sent_today)
+       VALUES (?1, ?2, ?3, ?4, 0, ?3, 1)
+       ON CONFLICT(user_id) DO UPDATE SET code_hash = ?2, sent_at = ?3, expires_at = ?4, attempts = 0,
+              sent_today = CASE WHEN day_start > ?6 THEN sent_today + 1 ELSE 1 END,
+              day_start = CASE WHEN day_start > ?6 THEN day_start ELSE ?3 END
+        WHERE sent_at < ?5 AND (day_start <= ?6 OR sent_today < ?7)`,
     )
-      .bind(userId, await sha256(code), now, now + CODE_TTL_MS, now - RESEND_AFTER_MS)
+      .bind(userId, await sha256(code), now, now + CODE_TTL_MS, now - RESEND_AFTER_MS, now - DAY_MS, DELETION_CODES_A_DAY)
       .run();
+    if (!stored.meta.changes) {
+      const spent = await c.env.DB.prepare("SELECT 1 FROM deletion_codes WHERE user_id = ? AND day_start > ? AND sent_today >= ?")
+        .bind(userId, now - DAY_MS, DELETION_CODES_A_DAY)
+        .first();
+      if (spent) throw new HTTPException(429, { message: "no more codes today -- confirm with the passphrase instead, or try again tomorrow" });
+    }
     if (stored.meta.changes) {
       await c.env.MAILER.send({
         to: user.email,
@@ -182,13 +201,13 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
   })
 
   /** Delete this account, given the passphrase's proof or the mailed code. */
-  .delete("/", async (c) => {
+  .delete("/", passphraseLimit, async (c) => {
     const userId = c.var.device.userId;
     const body = await c.req.json<DeleteAccountRequest>().catch(() => ({}) as DeleteAccountRequest);
 
     if (typeof body.authProof === "string" && body.authProof) {
-      const user = await c.env.DB.prepare("SELECT auth_hash FROM users WHERE id = ?").bind(userId).first<Pick<UserRow, "auth_hash">>();
-      if (!user?.auth_hash || !timingSafeEqual(await sha256(body.authProof), user.auth_hash)) {
+      const user = await c.env.DB.prepare("SELECT id, auth_hash FROM users WHERE id = ?").bind(userId).first<Pick<UserRow, "id" | "auth_hash">>();
+      if (!user || !(await provesPassphrase(c.env, user, body.authProof))) {
         throw new HTTPException(403, { message: "that is not this account's passphrase" });
       }
     } else if (typeof body.emailCode === "string" && body.emailCode) {
@@ -213,26 +232,33 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
   /**
    * Mail a code to the address this account is to have (decisions §47).
    * The address is not set until PUT /email brings the code back with the
-   * passphrase's proof.
+   * passphrase's proof, and only then is anyone told that another account
+   * has it (§62).
    */
   .post("/email/code", async (c) => {
     if (!c.env.MAILER) throw new HTTPException(503, { message: "this server has no mail set up" });
     const body = await c.req.json<{ email?: unknown }>().catch(() => ({}) as { email?: unknown });
     const email = requireEmail(body.email);
     const userId = c.var.device.userId;
-    const taken = await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ? AND id != ?").bind(email, userId).first();
-    if (taken) throw new HTTPException(409, { message: "another account already uses this address" });
 
     const code = sixDigits();
     const now = Date.now();
-    const stored = await c.env.DB.prepare(
-      `INSERT INTO email_changes (user_id, email, code_hash, sent_at, expires_at, attempts) VALUES (?1, ?2, ?3, ?4, ?5, 0)
-       ON CONFLICT(user_id) DO UPDATE SET email = ?2, code_hash = ?3, sent_at = ?4, expires_at = ?5, attempts = 0
-        WHERE email_changes.sent_at < ?6`,
-    )
-      .bind(userId, email, await sha256(code), now, now + CODE_TTL_MS, now - RESEND_AFTER_MS)
-      .run();
-    if (stored.meta.changes) {
+    const codeHash = await sha256(code);
+    const send = await storeCode(c.env, {
+      table: "email_changes",
+      email,
+      codeHash,
+      now,
+      store: (allowed) =>
+        c.env.DB.prepare(
+          `INSERT INTO email_changes (user_id, email, code_hash, sent_at, expires_at, attempts)
+           SELECT ?, ?, ?, ?, ?, 0 WHERE ${allowed.sql}
+           ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, code_hash = excluded.code_hash,
+                  sent_at = excluded.sent_at, expires_at = excluded.expires_at, attempts = 0
+            WHERE email_changes.sent_at < ?`,
+        ).bind(userId, email, codeHash, now, now + CODE_TTL_MS, ...allowed.values, now - RESEND_AFTER_MS),
+    });
+    if (send) {
       await c.env.MAILER.send({
         to: email,
         subject: `Your ClipSync code: ${code}`,
@@ -252,17 +278,17 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
    * proof. Both, because the address can confirm a deletion on its own, so
    * a stolen device token must not be able to point it elsewhere.
    */
-  .put("/email", async (c) => {
+  .put("/email", passphraseLimit, async (c) => {
     const body = await c.req.json<SetEmailRequest>().catch(() => null);
     if (!body || typeof body.authProof !== "string" || typeof body.code !== "string") {
       throw new HTTPException(400, { message: "the address, the code from the email and the passphrase's proof are required" });
     }
     const email = requireEmail(body.email);
     const userId = c.var.device.userId;
-    const user = await c.env.DB.prepare("SELECT auth_hash, email FROM users WHERE id = ?")
+    const user = await c.env.DB.prepare("SELECT id, auth_hash, email FROM users WHERE id = ?")
       .bind(userId)
-      .first<{ auth_hash: string | null; email: string | null }>();
-    if (!user?.auth_hash || !timingSafeEqual(await sha256(body.authProof), user.auth_hash)) {
+      .first<{ id: string; auth_hash: string | null; email: string | null }>();
+    if (!user || !(await provesPassphrase(c.env, user, body.authProof))) {
       throw new HTTPException(403, { message: "that is not this account's passphrase" });
     }
     // Each guess is counted before it is judged, so five wrong ones end the code.
@@ -310,8 +336,9 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
       c.env.DB.prepare("SELECT * FROM clips WHERE user_id = ? ORDER BY created_at, id").bind(userId),
       c.env.DB.prepare("SELECT id, chunks, size FROM blobs WHERE user_id = ? AND attached_at IS NOT NULL").bind(userId),
     ]);
-    const account = (user?.results[0] ?? null) as (UserRow & { email: string | null; plan: string }) | null;
-    if (!account) throw new HTTPException(404, { message: "account not found" });
+    const row = (user?.results[0] ?? null) as (UserRow & { email: string | null; plan: string }) | null;
+    if (!row) throw new HTTPException(404, { message: "account not found" });
+    const account = await openUser(c.env, row);
     return c.json<AccountExport>({
       version: 1,
       exportedAt: Date.now(),
@@ -321,6 +348,7 @@ export const accountRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
         plan: account.plan,
         createdAt: account.created_at,
         kdfSalt: account.kdf_salt,
+        kdf: account.kdf,
         wrappedVaultKey: account.wrapped_vault_key,
         keyEpoch: account.key_epoch,
       },

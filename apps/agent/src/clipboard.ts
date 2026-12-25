@@ -50,11 +50,10 @@ export interface ClipboardBackend {
    */
   readFiles?(): Promise<string[]>;
   /**
-   * Whether a copy of files always offers text too (Finder: their names), so
-   * a clipboard without text need not be asked for files -- worth knowing
-   * where asking means starting a process.
+   * Whether the app that made this copy marked it secret, as password
+   * managers do (decisions §55). Rejects when that cannot be told.
    */
-  readonly filesOfferText?: boolean;
+  isSecret?(): Promise<boolean>;
   /**
    * Put a local file on the clipboard as a file, not its path as text, so
    * pasting in a file manager pastes the file (decisions §37).
@@ -159,6 +158,10 @@ function run(
       });
     });
 
+    // A tool that quits before reading its input closes the pipe under the
+    // write. How it exited says what went wrong; unhandled, this would end
+    // the agent.
+    child.stdin.on("error", () => {});
     if (stdin !== undefined) {
       child.stdin.end(stdin);
     } else {
@@ -259,6 +262,17 @@ const TEXT_TYPES = [
   "TEXT",
 ] as const;
 
+/**
+ * How password managers mark a copy on Linux (KDE's convention, which
+ * KeePassXC, Bitwarden and others follow): this type, holding "secret".
+ */
+const SECRET_HINT = "x-kde-passwordManagerHint";
+
+/** Whether the hint says secret. One that cannot be read is taken to. */
+function hintsSecret(hint: Buffer | null): boolean {
+  return hint === null || hint.toString("utf8").trim() === "secret";
+}
+
 /** What the Wayland clipboard offers, one type per line; "" when it is empty. */
 async function waylandTypes(): Promise<string> {
   const { code, stdout, stderr } = await run("wl-paste", ["--list-types"], {
@@ -306,6 +320,10 @@ const wayland: ClipboardBackend = {
   async readFiles() {
     if (!firstOffered(await waylandTypes(), ["text/uri-list"])) return [];
     return parseUriList((await wlPaste("text/uri-list"))?.toString("utf8") ?? "");
+  },
+  async isSecret() {
+    if (!firstOffered(await waylandTypes(), [SECRET_HINT])) return false;
+    return hintsSecret(await wlPaste(SECRET_HINT));
   },
   async writeFilePath(path) {
     const { code, stderr } = await run("wl-copy", ["--type", "text/uri-list"], {
@@ -396,6 +414,11 @@ const x11: ClipboardBackend = {
     if (!firstOffered((await x11Targets()) ?? "", ["text/uri-list"])) return [];
     return parseUriList((await xclipOut("text/uri-list"))?.toString("utf8") ?? "");
   },
+  // An owner that cannot list its targets has no way to offer the hint.
+  async isSecret() {
+    if (!firstOffered((await x11Targets()) ?? "", [SECRET_HINT])) return false;
+    return hintsSecret(await xclipOut(SECRET_HINT));
+  },
   async writeFilePath(path) {
     const { code, stderr } = await run("xclip", ["-selection", "clipboard", "-t", "text/uri-list", "-i"], {
       stdin: uriListFor(path),
@@ -465,6 +488,38 @@ function run(argv) {
 }
 `;
 
+/**
+ * The files a copy put on the pasteboard, one POSIX path a line. Only real
+ * file URLs: AppleScript's `the clipboard as «class furl»` coerces plain
+ * text into a path ("86 characters" became "/86 characters"), which made
+ * every copied text look like a missing file.
+ */
+const MACOS_READ_FILES = `
+ObjC.import('AppKit');
+function run() {
+  var pb = $.NSPasteboard.generalPasteboard;
+  var options = $.NSDictionary.dictionaryWithObjectForKey(true, $.NSPasteboardURLReadingFileURLsOnlyKey);
+  var urls = pb.readObjectsForClassesOptions($.NSArray.arrayWithObject($.NSURL), options);
+  if (urls.isNil()) return '';
+  var paths = [];
+  for (var i = 0; i < urls.count; i++) paths.push(urls.objectAtIndex(i).path.js);
+  return paths.join('\\n');
+}
+`;
+
+/**
+ * Whether the copy carries the type password managers mark theirs with
+ * (nspasteboard.org's convention). Only its presence counts.
+ */
+const MACOS_IS_SECRET = `
+ObjC.import('AppKit');
+function run() {
+  var types = $.NSPasteboard.generalPasteboard.types;
+  if (types.isNil()) return 'ordinary';
+  return types.containsObject($('org.nspasteboard.ConcealedType')) ? 'secret' : 'ordinary';
+}
+`;
+
 /** Writes of a file reference before giving up; one is lost now and then. */
 const MAC_FILE_WRITE_ATTEMPTS = 4;
 
@@ -521,17 +576,26 @@ export const macos: ClipboardBackend = {
       await rm(dir, { recursive: true, force: true });
     }
   },
-  filesOfferText: true,
-  // A Finder copy reads as text as the bare file name. AppleScript gives the
-  // first file's path; a copy of several sends only that one.
+  async isSecret() {
+    const { code, stdout, stderr } = await run("osascript", ["-l", "JavaScript", "-e", MACOS_IS_SECRET], {
+      timeoutMs: READ_TIMEOUT_MS,
+      env: utf8Env(),
+    });
+    const answer = stdout.trim();
+    if (code !== 0 || (answer !== "secret" && answer !== "ordinary")) {
+      throw new Error(`osascript failed: ${stderr.trim() || "no answer"}`);
+    }
+    return answer === "secret";
+  },
+  // A Finder copy reads as text as the bare file name, and some apps offer
+  // no text at all; the file URLs, one per copied file, come from NSPasteboard.
   async readFiles() {
-    const { code, stdout } = await run(
-      "osascript",
-      ["-e", "POSIX path of (the clipboard as «class furl»)"],
-      { timeoutMs: READ_TIMEOUT_MS, env: utf8Env() },
-    );
-    const path = stdout.trim();
-    return code === 0 && path.startsWith("/") ? [path] : [];
+    const { code, stdout } = await run("osascript", ["-l", "JavaScript", "-e", MACOS_READ_FILES], {
+      timeoutMs: READ_TIMEOUT_MS,
+      env: utf8Env(),
+    });
+    if (code !== 0) return [];
+    return stdout.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("/"));
   },
   // A file reference (furl), as Finder's Copy makes: Finder pastes the file.
   // The writer's own read-back can be answered from its process's cache, so
@@ -580,6 +644,7 @@ export const macos: ClipboardBackend = {
  *                  or OK = when the clipboard has not changed since the last I
  *   J <base64> ->  OK, having put that image (PNG, JPEG, GIF or BMP) on the clipboard
  *   F          ->  OK <base64 of the copied files' paths, one per line>, or OK and nothing
+ *   S          ->  OK 1 when the copy is marked secret, OK 0 when it is not
  *   L          ->  OK, then a line "C" whenever the clipboard changes, between replies
  *   P <base64> ->  OK, having put those files (paths, one per line) on the clipboard
  *   anything that fails -> ERR <message>
@@ -588,6 +653,10 @@ export const macos: ClipboardBackend = {
  * the last look: GDI+ turning a 4K screenshot into PNG every two seconds is
  * a core's worth of work. The clipboard's sequence number says whether
  * anything changed; where it cannot be had, every I reads afresh.
+ *
+ * S looks for the formats Windows documents for this: one that keeps a copy
+ * from every clipboard monitor, whatever it holds, and one that keeps it from
+ * the user's other devices when it holds a zero DWORD.
  *
  * L registers a message-only window for WM_CLIPBOARDUPDATE
  * (AddClipboardFormatListener) and pumps its messages on a thread of its
@@ -704,6 +773,20 @@ while ($null -ne ($line = $in.ReadLine())) {
       Add-Type -AssemblyName System.Windows.Forms
       $files = [System.Windows.Forms.Clipboard]::GetFileDropList()
       $out.WriteLine('OK ' + [Convert]::ToBase64String($utf8.GetBytes(($files -join "\`n"))))
+    } elseif ($line -eq 'S') {
+      Add-Type -AssemblyName System.Windows.Forms
+      $secret = $false
+      $data = [System.Windows.Forms.Clipboard]::GetDataObject()
+      if ($null -ne $data) {
+        $secret = $data.GetDataPresent('ExcludeClipboardContentFromMonitorProcessing')
+        if (-not $secret -and $data.GetDataPresent('CanUploadToCloudClipboard')) {
+          $may = $data.GetData('CanUploadToCloudClipboard')
+          if ($may -is [System.IO.MemoryStream] -and $may.Length -ge 4) {
+            $secret = [BitConverter]::ToInt32($may.ToArray(), 0) -eq 0
+          }
+        }
+      }
+      $out.WriteLine($(if ($secret) { 'OK 1' } else { 'OK 0' }))
     } elseif ($line.StartsWith('P ')) {
       Add-Type -AssemblyName System.Windows.Forms
       $list = New-Object System.Collections.Specialized.StringCollection
@@ -818,6 +901,8 @@ export function powershellBackend(
     };
     proc.on("error", (err) => gone(`could not start: ${err.message}`));
     proc.on("exit", (code) => gone(`exited (${code})`));
+    // Writing to a helper that has just gone: `exit` is what reports it.
+    proc.stdin.on("error", () => {});
     // The helper must not keep a one-shot command such as `clipsync copy`
     // alive; a pending request's timer does that while it matters.
     proc.unref();
@@ -887,6 +972,9 @@ export function powershellBackend(
     async readFiles() {
       const payload = expectOk(await request("F", readMs));
       return Buffer.from(payload, "base64").toString("utf8").split("\n").map((p) => p.trim()).filter(Boolean);
+    },
+    async isSecret() {
+      return expectOk(await request("S", readMs)) === "1";
     },
     // CF_HDROP, as Explorer's Copy makes: Explorer pastes the file.
     async writeFilePath(path) {

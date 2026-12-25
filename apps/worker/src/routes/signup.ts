@@ -14,12 +14,12 @@
  *
  * Nothing here says whether an address has an account before the caller
  * has shown they read its mail: a code is "sent" either way, and an unknown
- * address gets a salt as stable as a real one.
+ * address gets a salt and a KDF as stable as a real one's.
  */
 
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { randomSalt } from "@clipsync/crypto";
+import { ARGON2ID, randomSalt, toBase64Url } from "@clipsync/crypto";
 import type {
   Credentials,
   MintSignupInviteResponse,
@@ -28,17 +28,18 @@ import type {
   SignupInfo,
   SignupRequest,
 } from "@clipsync/protocol";
-import { rateLimit } from "../limits";
+import { clientAddress, rateLimit } from "../limits";
 import { newId, sha256, timingSafeEqual } from "../ids";
 import { assertDeviceName, assertPlatform, createDevice } from "./auth";
+import { openUser, provesPassphrase } from "../at-rest";
 import type { UserRow } from "../db";
+import { storeCode } from "../mail-limit";
+import { forgetSignIns, maySignIn } from "../signin-attempts";
 
 const CODE_TTL_MS = 15 * 60 * 1000;
 const CODE_ATTEMPTS = 5;
 const RESEND_AFTER_MS = 60 * 1000;
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const SIGNIN_FAILURES = 10;
-const SIGNIN_WINDOW_MS = 60 * 60 * 1000;
 
 /** An address as stored: trimmed and lowercased; null if it isn't one. */
 export function normaliseEmail(value: unknown): string | null {
@@ -63,15 +64,24 @@ export function sixDigits(): string {
   }
 }
 
-/** A salt for an address with no account, the same on every ask, so the answer reveals nothing. */
-async function standInSalt(secret: string, email: string): Promise<string> {
+/** Bytes for an address with no account, the same on every ask, which only this server can work out. */
+async function standIn(secret: string, what: string, email: string): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
     "sign",
   ]);
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`clipsync:signin-salt:${email}`)));
-  let s = "";
-  for (const b of mac.slice(0, 16)) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`clipsync:${what}:${email}`)));
+}
+
+/**
+ * What sign-in says about an address with no account, so that the answer
+ * reveals nothing. `share` is how many of the accounts use Argon2id, from 0 to
+ * 1: that many stand-ins say so too, and as it grows they only ever move the
+ * way accounts do (decisions §66). Drawn apart from the salt, which is public.
+ */
+async function standInFor(secret: string, email: string, share: number): Promise<SigninSaltResponse> {
+  const [salt, draw] = await Promise.all([standIn(secret, "signin-salt", email), standIn(secret, "signin-kdf", email)]);
+  const drawn = new DataView(draw.buffer).getUint32(0) / 2 ** 32;
+  return { kdfSalt: toBase64Url(salt.slice(0, 16)), kdf: drawn < share ? ARGON2ID : null };
 }
 
 /** SIGNUP is typed from wrangler.jsonc's value; a deployment sets it either way. */
@@ -85,7 +95,7 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
   /**
    * Mail a code to `email`. Answers 202 whether or not one went out, and
    * whether or not the address already has an account; at most one mail a
-   * minute per address.
+   * minute per address, and ten a day.
    */
   .post("/email", rateLimit("UNAUTH_LIMIT", "signup-email"), async (c) => {
     if (!signupOpen(c.env)) throw new HTTPException(403, { message: "signup is not open on this server" });
@@ -95,14 +105,22 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
     const now = Date.now();
 
     const code = sixDigits();
-    const stored = await c.env.DB.prepare(
-      `INSERT INTO email_codes (email, code_hash, sent_at, expires_at, attempts) VALUES (?1, ?2, ?3, ?4, 0)
-       ON CONFLICT(email) DO UPDATE SET code_hash = ?2, sent_at = ?3, expires_at = ?4, attempts = 0
-        WHERE email_codes.sent_at < ?5`,
-    )
-      .bind(email, await sha256(code), now, now + CODE_TTL_MS, now - RESEND_AFTER_MS)
-      .run();
-    if (stored.meta.changes) {
+    const codeHash = await sha256(code);
+    const send = await storeCode(c.env, {
+      table: "email_codes",
+      email,
+      codeHash,
+      now,
+      store: (allowed) =>
+        c.env.DB.prepare(
+          `INSERT INTO email_codes (email, code_hash, sent_at, expires_at, attempts)
+           SELECT ?, ?, ?, ?, 0 WHERE ${allowed.sql}
+           ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, sent_at = excluded.sent_at,
+                  expires_at = excluded.expires_at, attempts = 0
+            WHERE email_codes.sent_at < ?`,
+        ).bind(email, codeHash, now, now + CODE_TTL_MS, ...allowed.values, now - RESEND_AFTER_MS),
+    });
+    if (send) {
       await c.env.MAILER.send({
         to: email,
         subject: `Your ClipSync code: ${code}`,
@@ -140,15 +158,23 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
     const platform = assertPlatform(body.platform);
     const now = Date.now();
 
-    const taken = await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ?").bind(email).first();
-    if (taken) throw new HTTPException(409, { message: "this email already has an account -- sign in instead" });
+    const taken = () => new HTTPException(409, { message: "this email already has an account -- sign in instead" });
+    const hasAccount = () => c.env.DB.prepare("SELECT 1 FROM users WHERE email = ?").bind(email).first();
 
+    // Only someone who reads the address's mail, or whom the admin invited, is
+    // told it has an account (decisions §62).
     if (typeof body.invite === "string" && body.invite) {
+      const codeHash = await sha256(body.invite.trim().toUpperCase());
+      const valid = await c.env.DB.prepare("SELECT 1 FROM signup_invites WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?")
+        .bind(codeHash, now)
+        .first();
+      // Before the invite is used up, so it still works for another address.
+      if (valid && (await hasAccount())) throw taken();
       const claimed = await c.env.DB.prepare(
         `UPDATE signup_invites SET used_at = ?1
           WHERE code_hash = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING code_hash`,
       )
-        .bind(now, await sha256(body.invite.trim().toUpperCase()))
+        .bind(now, codeHash)
         .first();
       if (!claimed) throw new HTTPException(400, { message: "invite is invalid, expired or already used" });
     } else if (typeof body.code === "string" && body.code) {
@@ -164,18 +190,19 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
         throw new HTTPException(400, { message: "code is wrong or expired -- ask for a new one" });
       }
       await c.env.DB.prepare("DELETE FROM email_codes WHERE email = ?").bind(email).run();
+      if (await hasAccount()) throw taken();
     } else {
       throw new HTTPException(400, { message: "a code from the email, or an invite, is required" });
     }
 
-    const user: Pick<UserRow, "id" | "kdf_salt"> = { id: newId("usr"), kdf_salt: randomSalt() };
+    const user: Pick<UserRow, "id" | "kdf_salt" | "kdf"> = { id: newId("usr"), kdf_salt: randomSalt(), kdf: null };
     const inserted = await c.env.DB.prepare(
       `INSERT INTO users (id, kdf_salt, created_at, email, plan)
        SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = ?)`,
     )
       .bind(user.id, user.kdf_salt, now, email, c.env.SIGNUP_PLAN || "free", email)
       .run();
-    if (!inserted.meta.changes) throw new HTTPException(409, { message: "this email already has an account -- sign in instead" });
+    if (!inserted.meta.changes) throw taken();
 
     const { deviceId, token } = await createDevice(c.env.DB, user.id, deviceName, platform);
     return c.json<Credentials>({
@@ -183,6 +210,7 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
       deviceId,
       token,
       kdfSalt: user.kdf_salt,
+      kdf: user.kdf,
       wrappedVaultKey: null,
       createdAccount: true,
       keyEpoch: 0,
@@ -191,12 +219,19 @@ export const signupRoutes = new Hono<{ Bindings: Env }>()
 
 export const signinRoutes = new Hono<{ Bindings: Env }>()
 
-  /** The salt to derive the passphrase's proof with. */
+  /** The salt and KDF to derive the passphrase's proof with. */
   .post("/salt", rateLimit("UNAUTH_LIMIT", "signin-salt"), async (c) => {
     const body = await c.req.json<{ email?: unknown }>().catch(() => ({}) as { email?: unknown });
     const email = requireEmail(body.email);
-    const user = await c.env.DB.prepare("SELECT kdf_salt FROM users WHERE email = ?").bind(email).first<{ kdf_salt: string }>();
-    return c.json<SigninSaltResponse>({ kdfSalt: user?.kdf_salt ?? (await standInSalt(c.env.ADMIN_SECRET, email)) });
+    // Both every time, so that an address with an account takes no less work.
+    const [userRead, shareRead] = await c.env.DB.batch([
+      c.env.DB.prepare("SELECT kdf_salt, kdf FROM users WHERE email = ?").bind(email),
+      c.env.DB.prepare("SELECT AVG(kdf IS NOT NULL) AS share FROM users WHERE email IS NOT NULL"),
+    ]);
+    const user = userRead?.results[0] as Pick<UserRow, "kdf_salt" | "kdf"> | undefined;
+    const share = (shareRead?.results[0] as { share: number | null } | undefined)?.share ?? 1;
+    const stoodIn = await standInFor(c.env.ADMIN_SECRET, email, share);
+    return c.json<SigninSaltResponse>(user ? { kdfSalt: user.kdf_salt, kdf: user.kdf } : stoodIn);
   })
 
   /** Enrol this device, given the email and the passphrase's proof. */
@@ -208,37 +243,24 @@ export const signinRoutes = new Hono<{ Bindings: Env }>()
     const email = requireEmail(body.email);
     const deviceName = assertDeviceName(body.deviceName);
     const platform = assertPlatform(body.platform);
-    const now = Date.now();
-
-    const user = await c.env.DB.prepare("SELECT * FROM users WHERE email = ?")
-      .bind(email)
-      .first<UserRow & { signin_failures: number; signin_window: number | null }>();
-    const windowOpen = user?.signin_window !== null && user?.signin_window !== undefined && user.signin_window > now - SIGNIN_WINDOW_MS;
-    if (user && windowOpen && user.signin_failures >= SIGNIN_FAILURES) {
-      throw new HTTPException(429, { message: "too many failed sign-ins for this account -- try again within the hour" });
+    if (!(await maySignIn(c.env.DB, email, clientAddress(c.req) ?? "local", Date.now()))) {
+      throw new HTTPException(429, { message: "too many sign-ins tried for this address -- try again within the hour" });
     }
 
-    const proof = await sha256(body.authProof);
-    if (!user || !user.auth_hash || !timingSafeEqual(proof, user.auth_hash)) {
-      if (user) {
-        await c.env.DB.prepare(
-          `UPDATE users SET signin_failures = CASE WHEN signin_window > ?2 THEN signin_failures + 1 ELSE 1 END,
-                            signin_window = CASE WHEN signin_window > ?2 THEN signin_window ELSE ?1 END
-            WHERE id = ?3`,
-        )
-          .bind(now, now - SIGNIN_WINDOW_MS, user.id)
-          .run();
-      }
+    const row = await c.env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first<UserRow>();
+    if (!row || !(await provesPassphrase(c.env, row, body.authProof))) {
       throw new HTTPException(403, { message: "the email or the passphrase is wrong" });
     }
+    const user = await openUser(c.env, row);
 
-    await c.env.DB.prepare("UPDATE users SET signin_failures = 0, signin_window = NULL WHERE id = ?").bind(user.id).run();
+    await forgetSignIns(c.env.DB, email);
     const { deviceId, token } = await createDevice(c.env.DB, user.id, deviceName, platform);
     return c.json<Credentials>({
       userId: user.id,
       deviceId,
       token,
       kdfSalt: user.kdf_salt,
+      kdf: user.kdf,
       wrappedVaultKey: user.wrapped_vault_key,
       keyEpoch: user.key_epoch,
     });

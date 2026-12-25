@@ -1,5 +1,5 @@
 import { spawn, execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -12,25 +12,42 @@ import { latestRelease, listedDigest, ReleaseWontRunError, updateTo } from "../s
 /** A stand-in "binary": a script that reports a version when asked. */
 const fakeBinary = (says: string) => `#!/bin/sh\necho "${says}"\n[ "$1" = --version ] || sleep 30\n`;
 
+const newKey = () => generateKeyPairSync("ed25519");
+const pem = (key: KeyObject) => key.export({ type: "spki", format: "pem" }) as string;
+const releaseKey = newKey();
+
 /**
  * GitHub's release pages, as the updater uses them: `latest` redirects to
- * the tag, and each release serves the gzipped binary and SHA256SUMS.
+ * the tag, and each release serves the gzipped binary, SHA256SUMS and the
+ * signature of SHA256SUMS.
  */
-const release = { tag: "v0.4.0", binary: fakeBinary("clipsync v0.4.0"), sums: null as string | null, missing: false };
+const fresh = () => ({
+  tag: "v0.4.0",
+  binary: fakeBinary("clipsync v0.4.0"),
+  sums: null as string | null,
+  /** Makes the signature; null serves none. */
+  signer: ((sums) => sign(null, sums, releaseKey.privateKey)) as ((sums: Buffer) => Buffer) | null,
+  missing: false,
+  asked: [] as string[],
+});
+const release = fresh();
 let server: Server;
 let releases: string;
 
 beforeAll(async () => {
   server = createServer((req, res) => {
     const gz = gzipSync(Buffer.from(release.binary));
+    const digest = createHash("sha256").update(gz).digest("hex");
+    const sums = Buffer.from(release.sums ?? `${digest}  clipsync-linux-x64.gz\n${"0".repeat(64)}  clipsync-windows-x64.gz\n`);
+    release.asked.push(req.url!.split("/").pop()!);
     if (req.url === "/o/r/releases/latest") {
       if (release.missing) return void res.writeHead(404).end();
       return void res.writeHead(302, { location: `https://github.com/o/r/releases/tag/${release.tag}` }).end();
     }
     if (req.url === `/o/r/releases/download/${release.tag}/clipsync-linux-x64.gz`) return void res.end(gz);
-    if (req.url === `/o/r/releases/download/${release.tag}/SHA256SUMS`) {
-      const digest = createHash("sha256").update(gz).digest("hex");
-      return void res.end(release.sums ?? `${digest}  clipsync-linux-x64.gz\n${"0".repeat(64)}  clipsync-windows-x64.gz\n`);
+    if (req.url === `/o/r/releases/download/${release.tag}/SHA256SUMS`) return void res.end(sums);
+    if (req.url === `/o/r/releases/download/${release.tag}/SHA256SUMS.sig` && release.signer) {
+      return void res.end(release.signer(sums));
     }
     res.writeHead(404).end();
   });
@@ -40,7 +57,7 @@ beforeAll(async () => {
 });
 afterAll(() => server.close());
 beforeEach(() => {
-  Object.assign(release, { tag: "v0.4.0", binary: fakeBinary("clipsync v0.4.0"), sums: null, missing: false });
+  Object.assign(release, fresh());
 });
 
 /** An installed "clipsync" reporting `version`, in a folder of its own. */
@@ -50,7 +67,7 @@ function installed(version: string): string {
   return path;
 }
 
-const opts = () => ({ releases, target: "linux-x64" });
+const opts = () => ({ releases, target: "linux-x64", keys: pem(releaseKey.publicKey) });
 const version = (path: string) => execFileSync(path, ["--version"], { encoding: "utf8" }).trim();
 
 describe("release tags", () => {
@@ -145,5 +162,41 @@ describe("updateTo", () => {
     release.tag = "v0.5.0";
     release.binary = fakeBinary("clipsync v0.5.0");
     expect((await updateTo("v0.3.0", path, { ...opts(), skip: new Set(["v0.4.0"]) })).status).toBe("updated");
+  });
+});
+
+describe("a release's signature", () => {
+  /** The update is refused, before the binary is even fetched. */
+  async function refused(why: RegExp, keys = pem(releaseKey.publicKey)): Promise<void> {
+    const path = installed("v0.3.0");
+    await expect(updateTo("v0.3.0", path, { ...opts(), keys })).rejects.toThrow(why);
+    expect(version(path)).toBe("clipsync v0.3.0");
+    expect(release.asked).not.toContain("clipsync-linux-x64.gz");
+  }
+
+  it("must be there", async () => {
+    release.signer = null;
+    await refused(/v0\.4\.0 is not signed/);
+  });
+
+  it("must be by the key this build carries", async () => {
+    const other = newKey();
+    release.signer = (sums) => sign(null, sums, other.privateKey);
+    await refused(/signature is not valid/);
+  });
+
+  it("must cover the checksums as they are served", async () => {
+    release.signer = () => sign(null, Buffer.from(`${"a".repeat(64)}  clipsync-linux-x64.gz\n`), releaseKey.privateKey);
+    await refused(/signature is not valid/);
+  });
+
+  it("may be by any key the build carries, so a key can be replaced", async () => {
+    const path = installed("v0.3.0");
+    const keys = pem(newKey().publicKey) + pem(releaseKey.publicKey);
+    expect((await updateTo("v0.3.0", path, { ...opts(), keys })).status).toBe("updated");
+  });
+
+  it("is never waived for a build that carries no key", async () => {
+    await refused(/carries no release key/, "");
   });
 });

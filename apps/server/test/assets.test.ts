@@ -56,6 +56,18 @@ describe("StaticAssets.fromFiles", () => {
     expect((await get(assets, "/index.html", { "if-none-match": etag })).status).toBe(304);
   });
 
+  // It covers every port of the host, so a self-hoster's other services on
+  // the same machine would be forced onto HTTPS too. Their proxy may add it.
+  it("leaves Strict-Transport-Security to whatever terminates TLS", async () => {
+    const strict = StaticAssets.fromFiles({
+      ...files,
+      "/_headers": text("/*\n  Strict-Transport-Security: max-age=31536000\n  X-Frame-Options: DENY\n"),
+    });
+    const res = await get(strict, "/");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(res.headers.get("strict-transport-security")).toBeNull();
+  });
+
   it("refuses a build without index.html", () => {
     expect(() => StaticAssets.fromFiles({ "/assets/app.js": text("") })).toThrow(/index\.html/);
   });

@@ -26,6 +26,11 @@ clipsync watch        # does this machine report clipboard changes, or does it p
   changes. If it polls, a copy takes up to a second or so. That's expected on
   GNOME under Wayland without XWayland.
 
+- **The clock is wrong.** Devices ignore a copy more than ten minutes old, going
+  by the time on the device it was copied on. If a clock is more than five
+  minutes out, `clipsync status`, the agent's log, the web app and the tray say
+  so. Set the date and time to update automatically.
+
 ## The service stopped and won't restart
 
 It exited with 78: the device was revoked, the account was re-keyed without a
@@ -56,10 +61,16 @@ With the recovery key: `clipsync recover --url …`, or **Forgot the
 passphrase?** in the web app. Without it, the server's operator can reset it
 from one of your devices. See [Passphrase and recovery](passphrase-and-recovery.md#forgot-the-passphrase).
 
-## The six-digit codes don't match when linking
+## The codes don't match when linking
 
 Don't approve. Cancel, and run `clipsync link` again. If they differ again,
 something between the devices and the server is swapping keys.
+
+## "The key the server returned does not match" when approving
+
+If you approve from a computer, its agent may be older than the new one's.
+Run `clipsync update` there, or approve from the web app. If both are up to
+date, treat it like codes that don't match.
 
 ## "Too many pending link requests"
 

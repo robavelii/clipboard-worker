@@ -378,11 +378,25 @@ function stopWindows(exec: Exec, paths: Paths): void {
   const pidFile = supervisorPidFile(paths);
   try {
     const pid = Number(readFileSync(pidFile, "utf8"));
-    if (pid > 0) process.kill(pid);
+    if (Number.isInteger(pid) && pid > 0 && isSupervisor(exec, pid)) process.kill(pid);
   } catch {
     // Not running, or already gone.
   }
   rmSync(pidFile, { force: true });
+}
+
+/**
+ * Whether this pid is still a `clipsync supervise`. A supervisor that was cut
+ * off left its file behind, and Windows gives its pid to something else.
+ */
+function isSupervisor(exec: Exec, pid: number): boolean {
+  const { output } = exec("powershell.exe", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `[Console]::Out.Write((Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}').CommandLine)`,
+  ]);
+  return /clipsync.*\ssupervise\s*$/i.test(output);
 }
 
 const supervisorPidFile = (paths: Paths) => join(dirname(paths.log ?? paths.definition), "supervisor.pid");

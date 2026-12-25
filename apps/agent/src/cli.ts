@@ -5,9 +5,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { hostname, platform as osPlatform } from "node:os";
 import { basename, extname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { Credentials, Platform } from "@clipsync/protocol";
-import { DecryptError, openVault } from "@clipsync/crypto";
+import type { Credentials, Device, Platform } from "@clipsync/protocol";
+import { DecryptError } from "@clipsync/crypto";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
+import { clockWarning } from "@clipsync/client/clock";
+import { weakness } from "@clipsync/client/passphrase";
 import {
   approveLink,
   awaitApproval,
@@ -15,11 +17,11 @@ import {
   inspectLink,
   parseLinkUrl,
 } from "@clipsync/client/link";
-import { deleteAccountWithPassphrase, requestSignupCode, setAccountEmail, signIn, signUp } from "@clipsync/client/account";
+import { deleteAccountWithPassphrase, requestSignupCode, revokeWithPassphrase, setAccountEmail, signIn, signUp } from "@clipsync/client/account";
 import { createInvite } from "@clipsync/client/invite";
-import { recoverAccount, setUpRecovery } from "@clipsync/client/recovery";
+import { recoverAccount, removeRecoveryKey, setUpRecovery } from "@clipsync/client/recovery";
 import { downloadFile, uploadFile } from "@clipsync/client/files";
-import { reencryptHistory, rekeyVault } from "@clipsync/client/rekey";
+import { reencryptHistory, rekeyRecipients, rekeyVault } from "@clipsync/client/rekey";
 import {
   currentKey,
   decryptClip,
@@ -40,15 +42,18 @@ import {
   loadTrayCredentials,
   requireConfig,
   resolveVaultRing,
-  saveConfig,
+  ringFields,
+  updateConfig,
   storedRing,
   withRing,
   type AgentConfig,
 } from "./config";
 import { changePassphrase, resetPassphraseAsAdmin, unlockVault } from "@clipsync/client/vault";
 import { Daemon, log } from "./daemon";
+import { retireDevice, saveEnrolment } from "./enrol";
 import { mimeFor } from "./mime";
-import { receiveSettings, saveReceived } from "./receive";
+import { printable, printableLines } from "./printable";
+import { receiveSettings, safeName, saveReceived } from "./receive";
 import { isSea, removeAsideBinaries, runningFile, selfCommand } from "./self";
 import { latestRelease, ReleaseWontRunError, updateTo } from "./update";
 import {
@@ -86,7 +91,8 @@ Usage
   clipsync recover --url <url> [--revoke-others]        Forgot the passphrase: reset it with the recovery key
   clipsync devices [--revoke <id> [--rekey]]            List or revoke devices
   clipsync devices --rename <id> <name>                 Rename a device
-  clipsync rekey [--finish]                             Move to a new vault key (after a revoke)
+  clipsync rekey [--yes]                                Move to a new vault key (after a revoke)
+  clipsync rekey --finish                               Resume re-encryption that was interrupted
   clipsync status                                       Show current configuration
   clipsync watch                                        Print each clipboard change as it happens (a check)
   clipsync install [--dry-run]                          Run the agent in the background at login
@@ -139,7 +145,7 @@ function relativeTime(ts: number | null): string {
 }
 
 function preview(text: string, width = 64): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+  const flat = printable(text.replace(/\s+/g, " ").trim());
   return flat.length > width ? `${flat.slice(0, width - 1)}…` : flat;
 }
 
@@ -171,7 +177,7 @@ async function enrol(
     { baseUrl, deviceName, ...rest },
     ringOf(vaultKey, creds.keyEpoch ?? 0),
   );
-  await saveConfig(config);
+  const before = await saveEnrolment(config);
   try {
     await ensureDeviceKey(config, new ApiClient(baseUrl, creds.token));
   } catch (err) {
@@ -182,6 +188,16 @@ async function enrol(
   }
   // A service installed before enrolling stopped for want of credentials.
   if (restartServiceIfInstalled()) console.log("Restarted the background service with these credentials.");
+  const retired = await retireDevice(before, config);
+  if (retired === "signed-out") {
+    console.log(`Signed out this machine's earlier device, "${before!.deviceName}" (${before!.deviceId}).`);
+  } else if (retired) {
+    console.warn(
+      `note: this machine's earlier device, "${before!.deviceName}" (${before!.deviceId}), is still signed in ` +
+        `${retired === "other-account" ? `to its account on ${before!.baseUrl}` : "to this account"}. ` +
+        "To sign it out: clipsync devices --revoke, or the web app's settings.",
+    );
+  }
 }
 
 function plural(count: number, noun: string): string {
@@ -233,7 +249,7 @@ async function cmdSignup(opts: { url?: string; name?: string; email?: string; in
     console.log(`If ${email} can sign up here, a code is on its way to it.`);
     code = await ask("Code from the email: ");
   }
-  const passphrase = await askNewPassphrase();
+  const passphrase = await askNewPassphrase({ known: [email] });
 
   const { credentials, vaultKey, proofConflict, recoveryKey } = await signUp({
     baseUrl,
@@ -315,8 +331,7 @@ async function cmdRecovery(action: string | undefined): Promise<void> {
   }
 
   if (action === "off") {
-    const { authProof } = await openVault(await askSecret("Passphrase: "), config.kdfSalt);
-    await api.removeRecovery(authProof);
+    await removeRecoveryKey(api, await askSecret("Passphrase: "));
     console.log("The recovery key is removed. Without it, a forgotten passphrase means starting again.");
     return;
   }
@@ -348,7 +363,7 @@ async function cmdRecover(opts: { url?: string; name?: string; email?: string; r
   const deviceName = opts.name ?? hostname();
   const recoveryKey = await askSecret("Recovery key: ");
   console.log("Choose a new passphrase.");
-  const newPassphrase = await askNewPassphrase();
+  const newPassphrase = await askNewPassphrase({ known: [email] });
 
   const { credentials, vaultKey } = await recoverAccount({
     baseUrl,
@@ -376,7 +391,7 @@ async function cmdLogin(opts: { url?: string; name?: string }): Promise<void> {
 
   const deviceName = opts.name ?? hostname();
   const adminSecret = await askSecret("Admin secret: ");
-  const passphrase = await askNewPassphrase();
+  let passphrase = await askNewPassphrase({ mayExist: true });
 
   const creds = await new ApiClient(baseUrl).bootstrap(
     adminSecret,
@@ -387,11 +402,16 @@ async function cmdLogin(opts: { url?: string; name?: string }): Promise<void> {
   const api = new ApiClient(baseUrl, creds.token);
   let unlocked;
   try {
+    // Only now is it known whether this passphrase is a new one.
+    const problem = creds.createdAccount ? await weakness(passphrase) : null;
+    if (problem) {
+      console.log(`This makes a new account. ${problem}`);
+      passphrase = await askNewPassphrase();
+    }
     unlocked = await unlockVault(
       api,
       passphrase,
-      creds.kdfSalt,
-      creds.wrappedVaultKey,
+      creds,
       creds.createdAccount ?? false,
     );
   } catch (err) {
@@ -437,7 +457,7 @@ async function cmdPair(
     "Enter the same passphrase you used on your other devices —\n" +
       "clips encrypted under a different one will not decrypt here.",
   );
-  const passphrase = await askNewPassphrase();
+  const passphrase = await askSecret("Passphrase: ");
 
   const creds = await new ApiClient(baseUrl).pair(
     code,
@@ -451,12 +471,7 @@ async function cmdPair(
   // a history of undecryptable rows.
   let vaultKey: string;
   try {
-    ({ vaultKey } = await unlockVault(
-      api,
-      passphrase,
-      creds.kdfSalt,
-      creds.wrappedVaultKey,
-    ));
+    ({ vaultKey } = await unlockVault(api, passphrase, creds));
   } catch (err) {
     await undoEnrolment(api);
     if (err instanceof DecryptError) {
@@ -475,9 +490,10 @@ async function cmdPair(
 /**
  * Join an existing account without typing the passphrase.
  *
- * Shows a QR containing this device's ephemeral public key. An already-set-up
- * device scans or pastes it, checks the fingerprint, and seals the passphrase
- * back. The server relays ciphertext it cannot open.
+ * Shows a QR containing this device's ephemeral public key and a one-time
+ * secret. An already-set-up device scans or pastes it, checks the fingerprint,
+ * and seals the vault key back with both. The server relays ciphertext it
+ * cannot open, or make.
  */
 async function cmdLink(opts: { url?: string; name?: string }): Promise<void> {
   const baseUrl = opts.url ?? (await ask("Worker URL: "));
@@ -567,19 +583,21 @@ async function cmdApprove(target: string | undefined): Promise<void> {
   const parsed = parseLinkUrl(target);
   if (!parsed) {
     throw new Error(
-      "that does not look like a link URL -- paste the whole https://…/link#… line",
+      "that is not a whole link URL -- paste all of the https://…/link#… line",
     );
   }
 
   const status = await inspectLink(config.baseUrl, config.token, parsed.linkId);
-  const fp = await fingerprint(parsed.publicKey);
+  const fp = await fingerprint(parsed.publicKey, parsed.secret);
 
   console.log(`\nDevice requesting access:`);
-  console.log(`  name        ${status.deviceName}`);
-  console.log(`  platform    ${status.platform}`);
+  console.log(`  name        ${printable(status.deviceName)}`);
+  console.log(`  platform    ${printable(status.platform)}`);
   console.log(`  code        ${fp}`);
   console.log(
-    `\nApprove only if that code matches the one shown on the other device.`,
+    "\nThe name is only what that device calls itself. Approve it if it is in front\n" +
+      "of you and shows the same code. If someone sent you this link, say no: approving\n" +
+      "lets that device read your whole clipboard history.\n",
   );
 
   const answer = await ask("Approve? [y/N] ");
@@ -591,11 +609,10 @@ async function cmdApprove(target: string | undefined): Promise<void> {
   const { deviceName } = await approveLink(
     config.baseUrl,
     config.token,
-    parsed.linkId,
-    parsed.publicKey,
+    parsed,
     currentKey((await freshRing(config, api)).ring),
   );
-  console.log(`Approved "${deviceName}". It can start syncing now.`);
+  console.log(`Approved "${printable(deviceName)}". It can start syncing now.`);
 }
 
 async function cmdPairCode(): Promise<void> {
@@ -660,12 +677,10 @@ async function cmdReceive(setting: string | undefined, to: string | undefined): 
     if (setting !== undefined && setting !== "on" && setting !== "off") {
       throw new Error("usage: clipsync receive [on|off] [--to <dir>]");
     }
-    config = {
-      ...config,
+    config = await updateConfig(config, {
       ...(setting !== undefined ? { receiveFiles: setting === "on" } : {}),
       ...(to !== undefined ? { receiveDir: resolve(to) } : {}),
-    };
-    await saveConfig(config);
+    });
   }
   const receive = receiveSettings(config);
   console.log(
@@ -797,7 +812,7 @@ async function cmdHistory(limit: number, full = false): Promise<void> {
   }
 
   const { devices } = await api.devices();
-  const names = new Map(devices.map((d) => [d.id, d.name]));
+  const names = new Map(devices.map((d) => [d.id, printable(d.name)]));
 
   for (const clip of clips) {
     let text: string | null;
@@ -821,7 +836,7 @@ async function cmdHistory(limit: number, full = false): Promise<void> {
     } else if (full) {
       // The whole clip on its own lines, so long links stay intact and can be
       // selected straight from the terminal.
-      console.log(`${head}\n${text.replace(/^/gm, "    ")}\n`);
+      console.log(`${head}\n${printableLines(text).replace(/^/gm, "    ")}\n`);
     } else {
       // Use whatever the terminal has left after the header, not a fixed 64.
       const width = Math.max(32, (process.stdout.columns || 120) - head.length - 2);
@@ -886,20 +901,20 @@ async function cmdGet(id: string | undefined, output?: string): Promise<void> {
   );
   console.log();
 
-  // The name came from another device: keep only its last path component.
-  const safeName = basename(meta.name.replace(/\\/g, "/")) || "download";
-  let target = output ?? safeName;
+  // The name came from another device.
+  const name = safeName(meta.name);
+  let target = output ?? name;
   for (let n = 1; ; n++) {
     try {
       await writeFile(target, bytes, { flag: "wx" });
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST" || output) throw err;
-      const ext = extname(safeName);
-      target = `${safeName.slice(0, safeName.length - ext.length)} (${n})${ext}`;
+      const ext = extname(name);
+      target = `${name.slice(0, name.length - ext.length)} (${n})${ext}`;
     }
   }
-  console.log(`Saved ${meta.name} (${formatBytes(meta.size)}) to ${target}.`);
+  console.log(`Saved ${printable(meta.name)} (${formatBytes(meta.size)}) to ${printable(target)}.`);
 }
 
 function formatBytes(n: number): string {
@@ -909,23 +924,29 @@ function formatBytes(n: number): string {
   return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
-async function cmdDevices(opts: { revoke?: string; rekey?: boolean; rename?: string; name?: string }): Promise<void> {
+async function cmdDevices(opts: { revoke?: string; rekey?: boolean; yes?: boolean; rename?: string; name?: string }): Promise<void> {
   const config = await requireConfig();
   const api = new ApiClient(config.baseUrl, config.token);
 
   if (opts.rename) {
     if (!opts.name) throw new Error("usage: clipsync devices --rename <id> <new name>");
     const { name } = await api.renameDevice(opts.rename, opts.name);
-    console.log(`Renamed ${opts.rename} to "${name}".`);
+    console.log(`Renamed ${opts.rename} to "${printable(name)}".`);
     return;
   }
 
   if (opts.revoke) {
-    await api.revokeDevice(opts.revoke);
+    // Found first, so a wrong id doesn't cost anyone their passphrase.
+    const device = (await api.devices()).devices.find((d) => d.id === opts.revoke);
+    if (!device) throw new Error(`no device ${opts.revoke} -- \`clipsync devices\` lists them`);
+    if (device.id === config.deviceId) throw new Error("that is this device -- `clipsync logout` signs it out");
+    console.log(`Signing out ${printable(device.name)}.`);
+    const passphrase = process.env.CLIPSYNC_PASSPHRASE ?? (await askSecret("Passphrase: "));
+    await revokeWithPassphrase(api, device.id, passphrase);
     console.log(`Revoked ${opts.revoke}.`);
     if (opts.rekey) {
       console.log();
-      return cmdRekey({});
+      return cmdRekey({ yes: opts.yes, passphrase });
     }
     console.log(
       "It can no longer sync, but it still holds the vault key. To make sure it\n" +
@@ -941,7 +962,7 @@ async function cmdDevices(opts: { revoke?: string; rekey?: boolean; rename?: str
     // A device with no key registered would be left out of a re-key.
     const keyless = device.publicKey ? "" : " (no device key)";
     console.log(
-      `${marker}  ${device.name.padEnd(16)} ${device.platform.padEnd(8)} ` +
+      `${marker}  ${printable(device.name).padEnd(16)} ${printable(device.platform).padEnd(8)} ` +
         `seen ${relativeTime(device.lastSeen).padEnd(9)} ${device.id}${self}${keyless}`,
     );
   }
@@ -954,17 +975,18 @@ async function cmdDevices(opts: { revoke?: string; rekey?: boolean; rename?: str
  * opens every clip. After a re-key it opens none written since, and none
  * already re-encrypted. Active devices get the new key sealed to their device
  * key and switch over by themselves; ones without a device key are listed
- * and must be enrolled again.
+ * and must be enrolled again. The list is shown first and the key goes to
+ * exactly those on it (decisions §58); `--yes` is for scripts.
  *
  * `--finish` resumes re-encryption if it was interrupted, and needs no
  * passphrase: it only moves clips between keys this device already holds.
  */
-async function cmdRekey(opts: { finish?: boolean }): Promise<void> {
+async function cmdRekey(opts: { finish?: boolean; yes?: boolean; passphrase?: string }): Promise<void> {
   const loaded = await requireConfig();
   const api = new ApiClient(loaded.baseUrl, loaded.token);
   const { config, ring } = await freshRing(loaded, api);
   const save = async (next: VaultRing) => {
-    if (storedRing(config)) await saveConfig(withRing(config, next));
+    if (storedRing(config)) await updateConfig(config, ringFields(next));
   };
 
   if (opts.finish) {
@@ -985,8 +1007,29 @@ async function cmdRekey(opts: { finish?: boolean }): Promise<void> {
     "Re-keying moves every device to a new vault key and re-encrypts your\n" +
       "history under it. Revoked devices get nothing.\n",
   );
+  const { devices } = await api.devices();
+  const { receive, left } = await rekeyRecipients(devices, { account: config.userId, ring });
+  const show = (d: Device) =>
+    console.log(
+      `  ${printable(d.name).padEnd(16)} ${printable(d.platform).padEnd(8)} added ${new Date(d.createdAt).toLocaleDateString()}, ` +
+        `seen ${relativeTime(d.lastSeen)}${d.id === config.deviceId ? " (this device)" : ""}`,
+    );
+  console.log("These devices get the new key:");
+  receive.forEach(show);
+  if (left.length) {
+    console.log(
+      "\nThese don't, because this device can't check their keys. To include one,\n" +
+        "start ClipSync on it, then re-key. Otherwise it must be enrolled again:",
+    );
+    left.forEach(show);
+  }
+  console.log("\nIf there is one you don't recognise, revoke it first: clipsync devices");
+  if (!opts.yes && !/^y(es)?$/i.test(await ask("Re-key for these devices? [y/N] "))) {
+    throw new Error("not confirmed -- the vault was not re-keyed (scripts can pass --yes)");
+  }
+  console.log();
   const passphrase =
-    process.env.CLIPSYNC_PASSPHRASE ?? (await askSecret("Passphrase: "));
+    opts.passphrase ?? process.env.CLIPSYNC_PASSPHRASE ?? (await askSecret("Passphrase: "));
 
   let result;
   try {
@@ -994,7 +1037,7 @@ async function cmdRekey(opts: { finish?: boolean }): Promise<void> {
       api,
       { account: config.userId, kdfSalt: config.kdfSalt, ring },
       passphrase,
-      { onRotated: save, onProgress: progress },
+      { devices, onRotated: save, onProgress: progress },
     );
   } catch (err) {
     if (err instanceof DecryptError) {
@@ -1013,10 +1056,10 @@ async function cmdRekey(opts: { finish?: boolean }): Promise<void> {
     );
   }
   if (result.unsealed.length) {
-    console.log("\nThese devices have no device key, so they did not get the new one.");
+    console.log("\nThese devices did not get the new key.");
     console.log("They can read old clips but not new ones; enrol them again:");
     for (const device of result.unsealed) {
-      console.log(`  ${device.name} (${device.id})`);
+      console.log(`  ${printable(device.name)} (${device.id})`);
     }
   }
 }
@@ -1070,9 +1113,11 @@ async function cmdPassphrase(): Promise<void> {
   // passphrase, so holding the vault key is not enough to change it.
   const current =
     process.env.CLIPSYNC_PASSPHRASE ?? (await askSecret("Current passphrase: "));
-  const next = await askNewPassphrase();
+  const { email } = await api.me();
+  const next = await askNewPassphrase({ known: email ? [email] : [] });
   try {
-    await changePassphrase(api, config.kdfSalt, current, next);
+    const { ring } = await freshRing(config, api);
+    await changePassphrase(api, { account: config.userId, kdfSalt: config.kdfSalt, ring }, current, next);
   } catch (err) {
     if (err instanceof DecryptError) {
       throw new Error("that is not the current passphrase -- nothing was changed");
@@ -1218,6 +1263,8 @@ async function cmdStatus(): Promise<void> {
   try {
     const me = await api.me();
     console.log("worker     reachable, token valid");
+    const wrongClock = clockWarning(api.clockOffsetMs);
+    if (wrongClock) console.log(`clock      ${wrongClock}`);
     console.log(`account    ${me.email ?? "no email address (`clipsync email <address>` adds one)"}`);
     console.log(`latency    ${await measureLatency(config.baseUrl, api)}`);
   } catch (err) {
@@ -1239,13 +1286,6 @@ async function cmdStatus(): Promise<void> {
   }
 }
 
-/**
- * Forget this machine: revoke its device (and the tray panel's, which is this
- * machine too) on the server, then delete the local credentials. Revoking
- * first means the device stops being listed and stops being sealed to by
- * re-keys; a machine that is offline still logs out, with a note on how to
- * finish the job from elsewhere.
- */
 /**
  * Everything in the account, saved to `dir` (decisions §46): text clips in
  * clips.json, files under files/, all decrypted on this device. With
@@ -1278,20 +1318,23 @@ async function cmdExport(dir: string | undefined, ciphertext: boolean): Promise<
       device: deviceNames.get(clip.deviceId) ?? null,
       pinned: clip.pinned,
     };
+    let file: Awaited<ReturnType<typeof downloadFile>>;
     try {
       if (clip.type === "text") {
         clips.push({ ...entry, text: await decryptClip(keys, clip, config.userId) });
-      } else {
-        const { meta, bytes } = await downloadFile(api, keys, clip, config.userId);
-        const path = await saveReceived(join(dir, "files"), meta.name, bytes);
-        clips.push({ ...entry, name: meta.name, file: relative(dir, path) });
-        files += 1;
+        continue;
       }
+      file = await downloadFile(api, keys, clip, config.userId);
     } catch {
       // A clip under a key this device never held, or a file already expired.
       unreadable += 1;
       clips.push({ ...entry, unreadable: true });
+      continue;
     }
+    // Not caught: a full disk must stop the export, not pass for a clip that can't be read.
+    const path = await saveReceived(join(dir, "files"), file.meta.name, file.bytes);
+    clips.push({ ...entry, name: file.meta.name, file: relative(dir, path) });
+    files += 1;
   }
   await writeFile(join(dir, "clips.json"), JSON.stringify(clips, null, 2), { mode: 0o600 });
   console.log(`Saved ${plural(clips.length, "clip")} (${plural(files, "file")}) to ${dir}, decrypted.`);
@@ -1312,7 +1355,7 @@ async function cmdEmail(email: string | undefined): Promise<void> {
   console.log(`A code is on its way to ${email}.`);
   const code = await ask("Code from the email: ");
   const passphrase = await askSecret("Passphrase: ");
-  const set = await setAccountEmail(api, { email, code, passphrase, kdfSalt: config.kdfSalt });
+  const set = await setAccountEmail(api, { email, code, passphrase });
   console.log(`The account's address is now ${set}.`);
 }
 
@@ -1331,13 +1374,20 @@ async function cmdDeleteAccount(byEmail: boolean): Promise<void> {
     console.log("A code is on its way to the account's email address.");
     await api.deleteAccount({ emailCode: await ask("Code from the email: ") });
   } else {
-    await deleteAccountWithPassphrase(api, await askSecret("Passphrase: "), config.kdfSalt);
+    await deleteAccountWithPassphrase(api, await askSecret("Passphrase: "));
   }
   await clearConfig();
   await clearTrayCredentials();
   console.log("The account is deleted, and this device's credentials removed.");
 }
 
+/**
+ * Forget this machine: revoke its device (and the tray panel's, which is this
+ * machine too) on the server, then delete the local credentials. Revoking
+ * first means the device stops being listed and stops being sealed to by
+ * re-keys; a machine that is offline still logs out, with a note on how to
+ * finish the job from elsewhere.
+ */
 async function cmdLogout(): Promise<void> {
   const config = await loadConfig();
   const tray = await loadTrayCredentials();
@@ -1377,6 +1427,7 @@ async function main(): Promise<void> {
       rename: { type: "string" },
       rekey: { type: "boolean" },
       finish: { type: "boolean" },
+      yes: { type: "boolean", short: "y" },
       number: { type: "string", short: "n" },
       full: { type: "boolean", short: "f" },
       output: { type: "string", short: "o" },
@@ -1450,9 +1501,9 @@ async function main(): Promise<void> {
     case "recover":
       return cmdRecover({ url: values.url, name: values.name, email: values.email, revokeOthers: values["revoke-others"] });
     case "devices":
-      return cmdDevices({ revoke: values.revoke, rekey: values.rekey, rename: values.rename, name: positionals.slice(1).join(" ") });
+      return cmdDevices({ revoke: values.revoke, rekey: values.rekey, yes: values.yes, rename: values.rename, name: positionals.slice(1).join(" ") });
     case "rekey":
-      return cmdRekey({ finish: values.finish });
+      return cmdRekey({ finish: values.finish, yes: values.yes });
     case "status":
       return cmdStatus();
     case "watch":

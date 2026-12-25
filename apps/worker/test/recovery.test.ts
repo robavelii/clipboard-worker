@@ -7,7 +7,7 @@
 import { SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { authHashOf, generateRecoveryKey, openVault, recoveryProofOf, toBase64Url, unwrapVaultKey } from "@clipsync/crypto";
+import { ARGON2ID, authHashOf, generateRecoveryKey, openVault, recoveryProofOf, toBase64Url, unwrapVaultKey } from "@clipsync/crypto";
 import { ApiClient, ApiRequestError } from "@clipsync/client";
 import { signIn, signUp } from "@clipsync/client/account";
 import { recoverAccount, setUpRecovery } from "@clipsync/client/recovery";
@@ -64,6 +64,10 @@ describe("the recovery key", () => {
   it("resets a forgotten passphrase, keeping the vault key and the other devices", async () => {
     const { email, pass, credentials, recoveryKey, vaultKey } = await newAccount();
     const fresh = passphrase();
+    // Someone who forgot it has usually guessed until sign-in stopped them.
+    for (let i = 0; i < 11; i++) {
+      await api("/api/signin", { method: "POST", body: { email, authProof: "wrong", deviceName: "phone", platform: "other" } });
+    }
 
     const recovered = await recoverAccount({
       baseUrl: BASE,
@@ -149,8 +153,8 @@ describe("the recovery key", () => {
 
     // A client that predates recovery keys cannot leave it behind.
     const { wrappedVaultKey } = await client.vaultKey();
-    const opened = await openVault(pass, credentials.kdfSalt);
-    expect(await unwrapVaultKey(opened.kek, wrappedVaultKey!)).toBe(vaultKey);
+    const opened = await openVault(pass, credentials.kdfSalt, ARGON2ID);
+    expect(await unwrapVaultKey(opened.kek, wrappedVaultKey!, { account: credentials.userId, epoch: 0 })).toBe(vaultKey);
     const old = await client
       .rotateVault({
         fromEpoch: 0,
@@ -164,7 +168,7 @@ describe("the recovery key", () => {
     expect(old).toMatchObject({ status: 400, message: expect.stringMatching(/recovery key/) });
     expect((await status(credentials.token)).keyEpoch).toBe(0);
 
-    const rekeyed = await rekeyVault(client, { account: credentials.userId, kdfSalt: credentials.kdfSalt, ring: ringOf(vaultKey) }, pass);
+    const rekeyed = await rekeyVault(client, { account: credentials.userId, kdfSalt: credentials.kdfSalt, ring: ringOf(vaultKey) }, pass, await client.devices());
     expect(rekeyed.epoch).toBe(1);
     expect(await status(credentials.token)).toMatchObject({ epoch: 1, keyEpoch: 1 });
 
@@ -212,7 +216,7 @@ describe("the recovery key", () => {
 
   it("goes with the account", async () => {
     const { pass, credentials } = await newAccount();
-    const { authProof } = await openVault(pass, credentials.kdfSalt);
+    const { authProof } = await openVault(pass, credentials.kdfSalt, ARGON2ID);
     expect((await api("/api/account", { method: "DELETE", token: credentials.token, body: { authProof } })).status).toBe(200);
     const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE id = ?").bind(credentials.userId).first<{ n: number }>();
     expect(left!.n).toBe(0);

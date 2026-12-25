@@ -7,5 +7,6 @@ declare namespace Cloudflare {
      * .dev.vars exists, so CI would otherwise not see it on the test env.
      */
     ADMIN_SECRET: string;
+    AT_REST_KEY?: string;
   }
 }

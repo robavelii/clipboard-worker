@@ -12,12 +12,13 @@ import { HTTPException } from "hono/http-exception";
 import type { TicketResponse } from "@clipsync/protocol";
 import { requireDevice, type AuthVars } from "../auth";
 import { newToken, sha256 } from "../ids";
+import { accountLimit } from "../limits";
 
 const TICKET_TTL_MS = 30_000;
 
 export const syncRoutes = new Hono<{ Bindings: Env; Variables: AuthVars }>()
 
-  .post("/ticket", requireDevice, async (c) => {
+  .post("/ticket", requireDevice, accountLimit("ticket"), async (c) => {
     const ticket = newToken();
     const expiresAt = Date.now() + TICKET_TTL_MS;
 

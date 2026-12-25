@@ -12,7 +12,7 @@
 
 import { build } from "esbuild";
 import { serverModules } from "../server/build-plugin.mjs";
-import { buildId, releasesUrl } from "../../scripts/build-id.mjs";
+import { buildId, releaseKeys, releasesUrl } from "../../scripts/build-id.mjs";
 
 await build({
   entryPoints: ["src/cli.ts"],
@@ -24,6 +24,7 @@ await build({
   define: {
     __CLIPSYNC_BUILD__: JSON.stringify(buildId()),
     __CLIPSYNC_RELEASES__: JSON.stringify(releasesUrl()),
+    __CLIPSYNC_RELEASE_KEYS__: JSON.stringify(releaseKeys()),
   },
   // ws loads these optional native speedups inside try/catch.
   external: ["bufferutil", "utf-8-validate"],

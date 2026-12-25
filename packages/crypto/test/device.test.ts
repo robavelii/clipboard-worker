@@ -8,8 +8,11 @@ import {
   openVaultKeyForDevice,
   sealVaultKeyForDevice,
 } from "../src/index";
+import { sealAlone } from "../src/device";
 
 const DEVICE = "dev_phone";
+/** The vault key being replaced, which both ends hold. */
+const PREVIOUS = generateVaultKey();
 
 describe("sealing the vault key to a device", () => {
   it("round-trips to the device it was sealed for", async () => {
@@ -19,8 +22,9 @@ describe("sealing the vault key to a device", () => {
       { deviceId: DEVICE, publicKey: device.publicKey },
       3,
       vaultKey,
+      PREVIOUS,
     );
-    expect(await openVaultKeyForDevice(device, DEVICE, 3, sealed)).toBe(vaultKey);
+    expect(await openVaultKeyForDevice(device, DEVICE, 3, sealed, PREVIOUS)).toBe(vaultKey);
   });
 
   it("never carries the vault key in the clear", async () => {
@@ -30,8 +34,9 @@ describe("sealing the vault key to a device", () => {
       { deviceId: DEVICE, publicKey: device.publicKey },
       1,
       vaultKey,
+      PREVIOUS,
     );
-    expect(sealed.startsWith("d1.")).toBe(true);
+    expect(sealed.startsWith("d2.")).toBe(true);
     expect(sealed).not.toContain(vaultKey);
   });
 
@@ -42,9 +47,10 @@ describe("sealing the vault key to a device", () => {
       { deviceId: DEVICE, publicKey: device.publicKey },
       1,
       generateVaultKey(),
+      PREVIOUS,
     );
     await expect(
-      openVaultKeyForDevice(other, DEVICE, 1, sealed),
+      openVaultKeyForDevice(other, DEVICE, 1, sealed, PREVIOUS),
     ).rejects.toBeInstanceOf(DeviceSealError);
   });
 
@@ -57,9 +63,10 @@ describe("sealing the vault key to a device", () => {
       { deviceId: DEVICE, publicKey: device.publicKey },
       1,
       generateVaultKey(),
+      PREVIOUS,
     );
     await expect(
-      openVaultKeyForDevice(device, "dev_laptop", 1, sealed),
+      openVaultKeyForDevice(device, "dev_laptop", 1, sealed, PREVIOUS),
     ).rejects.toBeInstanceOf(DeviceSealError);
   });
 
@@ -69,9 +76,10 @@ describe("sealing the vault key to a device", () => {
       { deviceId: DEVICE, publicKey: device.publicKey },
       1,
       generateVaultKey(),
+      PREVIOUS,
     );
     await expect(
-      openVaultKeyForDevice(device, DEVICE, 2, sealed),
+      openVaultKeyForDevice(device, DEVICE, 2, sealed, PREVIOUS),
     ).rejects.toBeInstanceOf(DeviceSealError);
   });
 
@@ -86,8 +94,9 @@ describe("sealing the vault key to a device", () => {
       { deviceId: DEVICE, publicKey: original.publicKey },
       5,
       vaultKey,
+      PREVIOUS,
     );
-    expect(await openVaultKeyForDevice(restored, DEVICE, 5, sealed)).toBe(vaultKey);
+    expect(await openVaultKeyForDevice(restored, DEVICE, 5, sealed, PREVIOUS)).toBe(vaultKey);
   });
 
   it("refuses to export a non-extractable keypair", async () => {
@@ -98,7 +107,40 @@ describe("sealing the vault key to a device", () => {
   it("rejects an envelope that is not a device seal", async () => {
     const device = await generateDeviceKeypair(false);
     await expect(
-      openVaultKeyForDevice(device, DEVICE, 1, "l1.aaaa.bbbb"),
+      openVaultKeyForDevice(device, DEVICE, 1, "l1.aaaa.bbbb", PREVIOUS),
     ).rejects.toBeInstanceOf(DeviceSealError);
+  });
+});
+
+describe("a copy sealed from the key it replaces", () => {
+  async function sealed() {
+    const device = await generateDeviceKeypair(false);
+    const [previous, vaultKey] = [generateVaultKey(), generateVaultKey()];
+    const copy = await sealVaultKeyForDevice({ deviceId: DEVICE, publicKey: device.publicKey }, 4, vaultKey, previous);
+    return { device, previous, vaultKey, copy };
+  }
+
+  it("opens for a device that holds that key", async () => {
+    const { device, previous, vaultKey, copy } = await sealed();
+    expect(copy).toMatch(/^d2\./);
+    expect(await openVaultKeyForDevice(device, DEVICE, 4, copy, previous)).toBe(vaultKey);
+  });
+
+  it("does not open with another key, with none, or as the older form", async () => {
+    const { device, previous, copy } = await sealed();
+    const older = copy.replace(/^d2/, "d1");
+    const refused = async (epoch: number, copy: string, previousKey?: string) =>
+      expect(openVaultKeyForDevice(device, DEVICE, epoch, copy, previousKey)).rejects.toBeInstanceOf(DeviceSealError);
+    await refused(4, copy, generateVaultKey());
+    await refused(4, copy);
+    await refused(4, older, previous);
+    await refused(5, copy, previous);
+  });
+
+  it("is the only form taken, not the older one that names no earlier key", async () => {
+    const { device, previous, vaultKey } = await sealed();
+    const older = await sealAlone({ deviceId: DEVICE, publicKey: device.publicKey }, 4, vaultKey);
+    expect(older).toMatch(/^d1\./);
+    await expect(openVaultKeyForDevice(device, DEVICE, 4, older, previous)).rejects.toBeInstanceOf(DeviceSealError);
   });
 });

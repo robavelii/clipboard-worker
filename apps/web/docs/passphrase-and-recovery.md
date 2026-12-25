@@ -21,6 +21,14 @@ In the web app: **Settings → Security → Change passphrase**. It asks for the
 current passphrase first. Your other devices carry on without doing anything,
 because they hold the vault key, not the passphrase.
 
+A passphrase chosen before v0.10.0 is protected by an older, cheaper-to-guess
+method. Changing it, even to the same one, moves it to
+[the current one](security.md#keys).
+
+Both suggest a new one, six random words, and refuse one that would be easy to
+guess. That is checked only when a passphrase is chosen: one you already have
+keeps working.
+
 The server accepts a new wrapped key only with proof of the current passphrase.
 So a phone that joined by QR can read your clipboard, but it cannot change the
 passphrase and lock you out.
@@ -91,6 +99,15 @@ database for example. A re-key moves the account to a new vault key and
 re-encrypts history under it, so the old key opens nothing written since and
 nothing already stored.
 
+You see the devices that will get the new key before anything happens, and it
+goes to exactly those. If there is one you don't recognize, stop and revoke it
+first. In a script, `--yes` skips the question.
+
+You also see any device that won't get it, because the one you are on can't check
+its key. Start ClipSync on that device, then re-key, and it is included. If you
+are told to make a new recovery key first, the one you have is from an older
+version and can't be checked either.
+
 It needs the passphrase. Every other device keeps working with nothing to type:
 each receives a copy of the new key sealed to its own device key, and picks it up
 as soon as it hears of the re-key or next starts. The recovery key gets a copy
@@ -103,9 +120,9 @@ from any device holding the old key. It is safe to run twice:
 clipsync rekey --finish
 ```
 
-A device that never registered a device key (one that has not run since device
-keys were added) is listed at the end. It can still read old clips but not new
-ones: enrol it again. A browser can simply unlock with the passphrase.
+A device that got no copy of the new key can still read old clips but not new
+ones, and is listed again at the end: enrol it again. A browser can simply unlock
+with the passphrase.
 
 ## Accounts from before the vault key
 

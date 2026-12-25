@@ -1,6 +1,6 @@
-import { mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { receiveSettings, safeName, saveReceived, xdgDownloadDir } from "../src/receive";
 
@@ -19,6 +19,24 @@ describe("received file names", () => {
     expect(safeName("  ")).toBe("file");
     expect(safeName("CON.txt")).toBe("_CON.txt");
     expect(safeName("x".repeat(300))).toHaveLength(200);
+  });
+
+  it("fit the file system in any script, and keep their ending", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clipsync-long-"));
+    for (const letter of ["a", "የ", "👩"]) {
+      const path = await saveReceived(dir, `${letter.repeat(250)}.pdf`, new Uint8Array(3));
+      expect(basename(path)).toMatch(/^(a+|የ+|(👩)+)\.pdf$/u);
+      // Another file of the same name still has room for its number.
+      expect(basename(await saveReceived(dir, `${letter.repeat(250)}.pdf`, new Uint8Array(4)))).toMatch(/ \(1\)\.pdf$/);
+    }
+    // An ending that is most of the name is not one.
+    expect(Buffer.byteLength(safeName(`a.${"b".repeat(300)}`))).toBeLessThanOrEqual(200);
+    await rm(dir, { recursive: true });
+  });
+
+  it("are not a device's on Windows, however many endings they have", () => {
+    expect(safeName("con.tar.gz")).toBe("_con.tar.gz");
+    expect(safeName("console.log")).toBe("console.log");
   });
 });
 

@@ -96,6 +96,11 @@ export interface Device {
    * re-key seals the new vault key to it. null until the device registers one.
    */
   publicKey: string | null;
+  /**
+   * The voucher for `publicKey` under the current vault key (decisions §56).
+   * null, or absent from an older server, until the device publishes one.
+   */
+  keyVoucher?: string | null;
 }
 
 export interface Clip {
@@ -149,6 +154,8 @@ export interface MintSignupInviteResponse {
 
 export interface SigninSaltResponse {
   kdfSalt: string;
+  /** How the passphrase becomes keys: `ARGON2ID` in @clipsync/crypto, or null for PBKDF2. Absent from servers before §66. */
+  kdf?: string | null;
 }
 
 /** DELETE /api/account (decisions §46): one of the two confirmations. */
@@ -157,6 +164,12 @@ export interface DeleteAccountRequest {
   authProof?: string;
   /** Or the code POST /api/account/deletion-code mailed to the account. */
   emailCode?: string;
+}
+
+/** DELETE /api/devices/:id (decisions §65). */
+export interface RevokeDeviceRequest {
+  /** The passphrase's proof. Needed once the account has a passphrase. */
+  authProof?: string;
 }
 
 /**
@@ -169,6 +182,8 @@ export interface AdminPassphraseResetRequest {
   adminSecret: string;
   /** The vault key of `keyEpoch`, wrapped under the new passphrase ("k1."). */
   wrappedVaultKey: string;
+  /** The KDF of the passphrase it is wrapped under; PBKDF2 when absent. */
+  kdf?: string | null;
   /** SHA-256 of the new passphrase's proof. */
   authHash: string;
   keyEpoch: number;
@@ -201,6 +216,7 @@ export interface AccountExport {
     plan: string;
     createdAt: number;
     kdfSalt: string;
+    kdf?: string | null;
     wrappedVaultKey: string | null;
     keyEpoch: number;
   };
@@ -217,6 +233,8 @@ export interface AccountExport {
 export interface RecoveryStatus {
   /** The recovery key's public key, which a re-key seals the new vault key to. null: none set. */
   publicKey: string | null;
+  /** The voucher for `publicKey` (decisions §56). null or absent: none. */
+  voucher?: string | null;
   /** The epoch its sealed copy is for; behind keyEpoch means it opens an old key only. */
   epoch: number | null;
   keyEpoch: number;
@@ -231,6 +249,8 @@ export interface SetRecoveryRequest {
   sealed: string;
   epoch: number;
   recoveryHash: string;
+  /** For `publicKey`, under the vault key of `epoch` (decisions §56). */
+  voucher?: string;
 }
 
 /** POST /api/recovery/open: what a recovery key needs to open the vault key. */
@@ -243,6 +263,7 @@ export interface RecoveryOpenRequest {
 export interface RecoveryOpenResponse {
   userId: string;
   kdfSalt: string;
+  kdf?: string | null;
   keyEpoch: number;
   publicKey: string;
   wrappedPrivateKey: string;
@@ -259,6 +280,8 @@ export interface RecoveryResetRequest {
   recoveryProof: string;
   /** The vault key, wrapped under the new passphrase. */
   wrappedVaultKey: string;
+  /** The KDF of the passphrase it is wrapped under; PBKDF2 when absent. */
+  kdf?: string | null;
   /** Proof hash for the new passphrase. */
   authHash: string;
   /** The epoch the vault key is from; refused if the account has moved on. */
@@ -272,7 +295,7 @@ export interface RecoveryResetRequest {
 /** POST /api/signin: this device into an existing account, with no other device at hand. */
 export interface SigninRequest {
   email: string;
-  /** The passphrase's proof (`openVault(passphrase, kdfSalt).authProof`), never the passphrase. */
+  /** The passphrase's proof (`openVault(passphrase, kdfSalt, kdf).authProof`), never the passphrase. */
   authProof: string;
   deviceName: string;
   platform: Platform;
@@ -290,6 +313,8 @@ export interface Credentials {
   deviceId: string;
   token: string;
   kdfSalt: string;
+  /** How the passphrase becomes keys: `ARGON2ID` in @clipsync/crypto, or null for PBKDF2. Absent from servers before §66. */
+  kdf?: string | null;
   /**
    * The account's vault key, sealed under the passphrase. null on an account
    * that predates it -- the first device to unlock writes it.
@@ -314,6 +339,8 @@ export interface Credentials {
  */
 export interface PutVaultKeyRequest {
   wrappedVaultKey: string;
+  /** The KDF of the passphrase it is wrapped under; PBKDF2 when absent. */
+  kdf?: string | null;
   /** authHashOf() the proof for the passphrase this key is now wrapped under. */
   authHash: string;
   /**
@@ -341,6 +368,7 @@ export interface ClaimVaultAuthResponse {
 
 export interface VaultKeyResponse {
   kdfSalt: string;
+  kdf?: string | null;
   wrappedVaultKey: string | null;
   /** The epoch `wrappedVaultKey` belongs to. */
   keyEpoch: number;
@@ -351,18 +379,29 @@ export interface VaultKeyResponse {
 export interface SetDeviceKeyRequest {
   /** Raw P-256 point, base64url. */
   publicKey: string;
+  /** For `publicKey`, under the vault key of `epoch` (decisions §56). */
+  voucher?: string;
+  /** Required with `voucher`, which is kept only if this is the current epoch. */
+  epoch?: number;
 }
 
 /** This device's sealed copy of the current vault key, if one was made. */
 export interface SealedVaultKeyResponse {
   epoch: number;
-  /** "d1." envelope, or null when the re-key did not seal one for this device. */
+  /** "d2." envelope, or null when the re-key did not seal one for this device. */
   sealed: string | null;
+  /**
+   * Its copies from the re-keys before, oldest first, for a device that missed
+   * some. Absent from a server that keeps only the last.
+   */
+  earlier?: { epoch: number; sealed: string }[];
 }
 
 export interface SealedKeyEntry {
   deviceId: string;
   sealed: string;
+  /** The device's public key vouched for under the new key, if the old one's checked out. */
+  voucher?: string;
 }
 
 /**
@@ -385,6 +424,8 @@ export interface RotateVaultRequest {
    * left it behind would leave it opening nothing.
    */
   recoverySealed?: string;
+  /** The recovery key vouched for under the new key, if the old voucher checked out. */
+  recoveryVoucher?: string;
 }
 
 export interface RotateVaultResponse {
@@ -442,6 +483,7 @@ export interface WhoAmI {
   deviceName: string;
   platform: Platform;
   kdfSalt: string;
+  kdf?: string | null;
   wrappedVaultKey: string | null;
   keyEpoch: number;
 }
@@ -608,7 +650,8 @@ export type SyncEventType =
   | "clip.pinned"
   | "vault.rotated"
   | "device.connected"
-  | "device.disconnected";
+  | "device.disconnected"
+  | "device.revoked";
 
 interface SyncEventBase {
   version: typeof PROTOCOL_VERSION;
@@ -661,13 +704,23 @@ export interface DevicePresenceEvent extends SyncEventBase {
   deviceName: string;
 }
 
+/** Another device was signed out, by `origin`. The device itself gets a `revoked` frame instead. */
+export interface DeviceRevokedEvent extends SyncEventBase {
+  type: "device.revoked";
+  deviceId: string;
+  deviceName: string;
+  /** The name of the device that did it. */
+  byName: string;
+}
+
 export type SyncEvent =
   | ClipCreatedEvent
   | ClipBumpedEvent
   | ClipDeletedEvent
   | ClipPinnedEvent
   | VaultRotatedEvent
-  | DevicePresenceEvent;
+  | DevicePresenceEvent
+  | DeviceRevokedEvent;
 
 /**
  * Client -> server over the sync socket. Deliberately tiny: the server answers

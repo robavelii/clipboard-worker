@@ -21,7 +21,7 @@ tarball=$1
 
 release="$RELEASES/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$release"
-tar -xzf "$tarball" -C "$release" --no-same-owner --no-same-permissions
+tar -xzf "$tarball" -C "$release" --no-same-owner --no-same-permissions || { rm -rf "$release"; die "not a readable tarball"; }
 [ -f "$release/clipsync-server.mjs" ] || { rm -rf "$release"; die "no clipsync-server.mjs in the tarball"; }
 chown -R root:root "$release"
 chmod -R a+rX,go-w "$release"

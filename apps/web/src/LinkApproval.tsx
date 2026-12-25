@@ -1,35 +1,34 @@
 /**
  * Approval screen for `clipsync link`.
  *
- * Reached at /link#<linkId>.<publicKey>. The public key rides in the fragment,
- * which browsers never send to the server -- so the key this page seals to is
- * the one that came off the QR, not one the server chose.
+ * Reached at /link#<linkId>.<publicKey>.<secret>. All of it rides in the
+ * fragment, which browsers never send to the server -- so the key this page
+ * seals to is the one that came off the QR, not one the server chose, and the
+ * secret shows the other device that its link was read.
  */
 
 import { useEffect, useState } from "react";
-import { approveLink, inspectLink } from "@clipsync/client/link";
+import { approveLink, inspectLink, parseLinkUrl, type DeviceLink } from "@clipsync/client/link";
 import { fingerprint } from "@clipsync/crypto";
 import type { LinkStatusResponse } from "@clipsync/protocol";
+import { VaultKeyForm, type OpenVaultKey } from "./VaultKeyForm";
 
 type State =
   | { phase: "loading" }
   | { phase: "ready"; status: LinkStatusResponse; code: string }
-  | { phase: "approving" }
   | { phase: "done"; deviceName: string }
   | { phase: "error"; message: string };
 
 export function LinkApproval({
-  linkId,
-  publicKey,
+  link,
   token,
-  vaultKey,
+  openVaultKey,
   onClose,
 }: {
-  linkId: string;
-  publicKey: string;
+  link: DeviceLink | "incomplete";
   token: string;
-  /** Sealed to the joining device. It never learns the passphrase. */
-  vaultKey: string;
+  /** What is sealed to the joining device. It never learns the passphrase. */
+  openVaultKey: OpenVaultKey;
   onClose: () => void;
 }) {
   const [state, setState] = useState<State>({ phase: "loading" });
@@ -38,16 +37,19 @@ export function LinkApproval({
     let cancelled = false;
     void (async () => {
       try {
-        const status = await inspectLink("", token, linkId);
+        if (link === "incomplete") {
+          throw new Error("Part of that link is missing. Copy all of it from the other device, or scan its QR code.");
+        }
+        const status = await inspectLink("", token, link.linkId);
         // Refuse before showing anything if the server returned a different
         // key than the one that arrived out of band.
-        if (status.publicKey !== publicKey) {
+        if (status.publicKey !== link.publicKey) {
           throw new Error(
             "The key this server returned does not match the one in your link. " +
               "Do not approve: this is what a tampered link looks like.",
           );
         }
-        const code = await fingerprint(publicKey);
+        const code = await fingerprint(link.publicKey, link.secret);
         if (!cancelled) setState({ phase: "ready", status, code });
       } catch (err) {
         if (!cancelled) {
@@ -61,18 +63,12 @@ export function LinkApproval({
     return () => {
       cancelled = true;
     };
-  }, [linkId, publicKey, token]);
+  }, [link, token]);
 
-  async function approve() {
-    setState({ phase: "approving" });
+  async function approve(vaultKey: string) {
+    if (link === "incomplete") return;
     try {
-      const { deviceName } = await approveLink(
-        "",
-        token,
-        linkId,
-        publicKey,
-        vaultKey,
-      );
+      const { deviceName } = await approveLink("", token, link, vaultKey);
       setState({ phase: "done", deviceName });
     } catch (err) {
       setState({
@@ -105,19 +101,10 @@ export function LinkApproval({
       <div className="card">
         <h1>Approved</h1>
         <p className="muted">
-          “{state.deviceName}” is set up and can start syncing. Nobody typed
-          the passphrase on it, and it never learned one.
+          “{state.deviceName}” is set up and can start syncing. It never
+          learned your passphrase.
         </p>
         <button type="button" onClick={onClose}>Done</button>
-      </div>
-    );
-  }
-
-  if (state.phase === "approving") {
-    return (
-      <div className="card">
-        <h1>Approving…</h1>
-        <p className="muted">Sealing your vault key to that device.</p>
       </div>
     );
   }
@@ -133,31 +120,34 @@ export function LinkApproval({
         <dd>{state.status.platform}</dd>
       </dl>
 
-      <p className="muted">Confirm this code matches the other device:</p>
+      <p className="muted">The name is only what that device calls itself. Its screen must show this code:</p>
       <p className="fingerprint">{state.code}</p>
+
+      <div className="notice">
+        <p className="small">
+          Approve only a device that is in front of you. If someone sent you this link, cancel: approving
+          lets that device read your whole clipboard history.
+        </p>
+      </div>
 
       <p className="muted small">
         Approving sends that device your vault key, encrypted so only it can
-        read it. It will be able to read and send clips without ever learning
-        your passphrase. If the codes differ, do not approve.
+        read it. It never learns your passphrase. If the codes differ, do not
+        approve.
       </p>
 
-      <button type="button" className="primary" onClick={() => void approve()}>Approve</button>
-      <button type="button" className="link" onClick={onClose}>
-        Cancel
-      </button>
+      <VaultKeyForm open={openVaultKey} use={approve} action="Approve" busyLabel="Approving…">
+        <button type="button" className="link" onClick={onClose}>
+          Cancel
+        </button>
+      </VaultKeyForm>
     </div>
   );
 }
 
-/** Parses /link#<linkId>.<publicKey> out of the current location. */
-export function readLinkFromLocation(): {
-  linkId: string;
-  publicKey: string;
-} | null {
-  if (window.location.pathname !== "/link") return null;
-  const hash = window.location.hash.replace(/^#/, "");
-  const dot = hash.indexOf(".");
-  if (dot < 1) return null;
-  return { linkId: hash.slice(0, dot), publicKey: hash.slice(dot + 1) };
+/** The link in the current location; null when this is not one at all. */
+export function readLinkFromLocation(): DeviceLink | "incomplete" | null {
+  const { pathname, hash, href } = window.location;
+  if (pathname !== "/link" || hash.length < 2) return null;
+  return parseLinkUrl(href) ?? "incomplete";
 }

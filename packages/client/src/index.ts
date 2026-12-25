@@ -38,6 +38,7 @@ import type {
   CreateInviteRequest,
   CreateInviteResponse,
   DeleteAccountRequest,
+  RevokeDeviceRequest,
   ReencryptClipsRequest,
   ReencryptClipsResponse,
   ReencryptItem,
@@ -53,6 +54,7 @@ import type {
   VaultKeyResponse,
   WhoAmI,
 } from "@clipsync/protocol";
+import { clockOffset } from "./clock";
 
 export class ApiRequestError extends Error {
   constructor(
@@ -71,6 +73,9 @@ export class ApiClient {
    * browsers and the tray leave it unset.
    */
   static agentVersion: string | null = null;
+
+  /** How far ahead this clock is, going by the last answer. See ./clock. */
+  clockOffsetMs: number | null = null;
 
   /**
    * @param baseUrl Absolute Worker URL, or "" when the caller is served from
@@ -101,7 +106,9 @@ export class ApiClient {
     if (this.token) headers.set("authorization", `Bearer ${this.token}`);
     if (ApiClient.agentVersion) headers.set(AGENT_VERSION_HEADER, ApiClient.agentVersion);
 
+    const askedAt = Date.now();
     const res = await this.fetchImpl(this.url(path), { ...init, headers });
+    this.clockOffsetMs = clockOffset(res.headers.get("date"), askedAt, Date.now());
 
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as ApiError | null;
@@ -269,9 +276,11 @@ export class ApiClient {
     return this.request("/api/account/plan");
   }
 
-  revokeDevice(id: string): Promise<{ ok: boolean }> {
+  /** Sign another device out, with the passphrase's proof (decisions §65). See `revokeWithPassphrase`. */
+  revokeDevice(id: string, authProof?: string): Promise<{ ok: boolean }> {
     return this.request(`/api/devices/${encodeURIComponent(id)}`, {
       method: "DELETE",
+      body: JSON.stringify({ authProof } satisfies RevokeDeviceRequest),
     });
   }
 
@@ -322,16 +331,21 @@ export class ApiClient {
   }
 
   /** Register this device's long-term public key, for re-keys to seal to. */
-  setDeviceKey(publicKey: string): Promise<{ ok: boolean }> {
+  setDeviceKey(body: SetDeviceKeyRequest): Promise<{ ok: boolean }> {
     return this.request("/api/devices/me/key", {
       method: "PUT",
-      body: JSON.stringify({ publicKey } satisfies SetDeviceKeyRequest),
+      body: JSON.stringify(body),
     });
   }
 
   /** This device's sealed copy of the current vault key, if one was made. */
   sealedVaultKey(): Promise<SealedVaultKeyResponse> {
     return this.request("/api/vault/sealed");
+  }
+
+  /** Delete this device's sealed copies, up to the epoch it holds the key of. */
+  forgetSealedKeys(through: number): Promise<{ ok: boolean }> {
+    return this.request(`/api/vault/sealed?through=${through}`, { method: "DELETE" });
   }
 
   rotateVault(body: RotateVaultRequest): Promise<RotateVaultResponse> {
@@ -373,13 +387,13 @@ export class ApiClient {
     });
   }
 
-  syncTicket(): Promise<TicketResponse> {
-    return this.request("/api/sync/ticket", { method: "POST" });
+  syncTicket(signal?: AbortSignal): Promise<TicketResponse> {
+    return this.request("/api/sync/ticket", { method: "POST", signal });
   }
 
   /** ws:// or wss:// URL carrying a single-use ticket. */
-  async syncUrl(): Promise<string> {
-    const { ticket } = await this.syncTicket();
+  async syncUrl(signal?: AbortSignal): Promise<string> {
+    const { ticket } = await this.syncTicket(signal);
     const url = new URL(
       "/api/sync/ws",
       // Browsers have a location; Node and Workers don't, and need a baseUrl.
