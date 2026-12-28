@@ -5,7 +5,8 @@ import { rekeyRecipients, rekeyVault } from "@clipsync/client/rekey";
 import { currentKey, readClip, ringKeysFrom, type LockedRing } from "@clipsync/client/ring";
 import { changePassphrase } from "@clipsync/client/vault";
 import { DecryptError } from "@clipsync/crypto";
-import type { AccountPlan, BlobUsageResponse, Credentials, Device, WhoAmI } from "@clipsync/protocol";
+import type { AccountBilling, AccountPlan, BlobUsageResponse, Credentials, Device, WhoAmI } from "@clipsync/protocol";
+import { checkoutAddress, describePurchase } from "./billing";
 import { NewPassphrase, NONE_CHOSEN, passphraseProblem } from "./NewPassphrase";
 import { RecoveryPanel } from "./Recovery";
 import { cacheRing, isPersisted, keepLocked, syncRing } from "./session";
@@ -831,11 +832,12 @@ function PlanSection({ api }: { api: ApiClient }) {
   const [plan, setPlan] = useState<AccountPlan | null | undefined>(undefined);
   const [usage, setUsage] = useState<BlobUsageResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
+  const load = useCallback(() => {
     // Servers before /api/account/plan: show what usage alone says.
     api.accountPlan().then(setPlan, () => setPlan(null));
     api.blobUsage().then(setUsage, (err: unknown) => setError(message(err)));
   }, [api]);
+  useEffect(load, [load]);
 
   const mine = usage?.account;
   const storageCap = plan?.storageBytes ?? mine?.storageBytes ?? usage?.storageBudgetBytes ?? 0;
@@ -843,40 +845,122 @@ function PlanSection({ api }: { api: ApiClient }) {
   const days = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
 
   return (
-    <Group title="Plan & usage">
-      {error && <p className="error">{error}</p>}
-      {(!usage || plan === undefined) && !error && <p className="muted">Loading…</p>}
-      {usage && plan !== undefined && (
-        <>
-          <dl className="usage">
-            <div>
-              <dt>Plan</dt>
-              <dd className="plan-name">{plan?.name ?? mine?.plan ?? "default"}</dd>
-            </div>
-            {plan && (
+    <>
+      <Group title="Plan & usage">
+        {error && <p className="error">{error}</p>}
+        {(!usage || plan === undefined) && !error && <p className="muted">Loading…</p>}
+        {usage && plan !== undefined && (
+          <>
+            <dl className="usage">
               <div>
-                <dt>History</dt>
-                <dd>
-                  Text kept {days(plan.textTtlDays)}, images and files {days(plan.fileTtlDays)}. Pinned clips never
-                  expire.{!plan.files && " Files other than images don’t sync on this plan."}
-                </dd>
+                <dt>Plan</dt>
+                <dd className="plan-name">{plan?.name ?? mine?.plan ?? "default"}</dd>
               </div>
-            )}
-            {plan &&
-              (plan.maxDevices !== null ? (
-                <Meter label="Devices" value={plan.devices} max={plan.maxDevices} />
-              ) : (
+              {plan && (
                 <div>
-                  <dt>Devices</dt>
-                  <dd>{plan.devices}, with no limit</dd>
+                  <dt>History</dt>
+                  <dd>
+                    Text kept {days(plan.textTtlDays)}, images and files {days(plan.fileTtlDays)}. Pinned clips never
+                    expire.{!plan.files && " Files other than images don’t sync on this plan."}
+                  </dd>
                 </div>
-              ))}
-            {plan?.maxPins != null && <Meter label="Pinned clips" value={plan.pins ?? 0} max={plan.maxPins} />}
-            <Meter label="File storage" value={stored} max={storageCap} format={bytes} />
-            {mine?.classABudget != null && <Meter label={`Uploads this month (${usage.month})`} value={mine.classA} max={mine.classABudget} />}
-            {mine?.classBBudget != null && <Meter label={`Downloads this month (${usage.month})`} value={mine.classB} max={mine.classBBudget} />}
-          </dl>
-          <p className="muted small">When files reach the storage limit, your oldest unpinned ones make room for new ones.</p>
+              )}
+              {plan &&
+                (plan.maxDevices !== null ? (
+                  <Meter label="Devices" value={plan.devices} max={plan.maxDevices} />
+                ) : (
+                  <div>
+                    <dt>Devices</dt>
+                    <dd>{plan.devices}, with no limit</dd>
+                  </div>
+                ))}
+              {plan?.maxPins != null && <Meter label="Pinned clips" value={plan.pins ?? 0} max={plan.maxPins} />}
+              <Meter label="File storage" value={stored} max={storageCap} format={bytes} />
+              {mine?.classABudget != null && <Meter label={`Uploads this month (${usage.month})`} value={mine.classA} max={mine.classABudget} />}
+              {mine?.classBBudget != null && <Meter label={`Downloads this month (${usage.month})`} value={mine.classB} max={mine.classBBudget} />}
+            </dl>
+            <p className="muted small">When files reach the storage limit, your oldest unpinned ones make room for new ones.</p>
+          </>
+        )}
+      </Group>
+      <Billing api={api} onBought={load} />
+    </>
+  );
+}
+
+/** How long to look for a purchase after paying: the payment service tells the server, not this page. */
+const LOOK_EVERY_MS = 3000;
+const LOOKS = 20;
+
+/** Buying and managing a plan, on a server that sells them; nothing on one that doesn't (decisions §71). */
+function Billing({ api, onBought }: { api: ApiClient; onBought: () => void }) {
+  const [billing, setBilling] = useState<AccountBilling | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
+  // The payment page sends people back here with ?paid=<the kind of purchase>.
+  const [paid] = useState(() => new URLSearchParams(window.location.search).get("paid"));
+  const [looks, setLooks] = useState(0);
+  const waiting = paid !== null && billing !== null && billing.purchase?.kind !== paid;
+
+  useEffect(() => {
+    api.billing().then(setBilling, (err: unknown) => setError(message(err)));
+  }, [api, looks]);
+  useEffect(() => {
+    if (!waiting || looks >= LOOKS) return;
+    const timer = setTimeout(() => setLooks((n) => n + 1), LOOK_EVERY_MS);
+    return () => clearTimeout(timer);
+  }, [waiting, looks, billing]);
+  const bought = billing?.purchase?.kind;
+  useEffect(() => {
+    if (paid !== null && bought === paid) onBought();
+  }, [paid, bought, onBought]);
+
+  async function choose(offer: string) {
+    setOpening(offer);
+    setError(null);
+    try {
+      window.location.assign(checkoutAddress((await api.checkout(offer)).url));
+    } catch (err) {
+      setError(message(err));
+      setOpening(null);
+    }
+  }
+
+  if (!billing) return error ? <Group title="Billing"><p className="error">{error}</p></Group> : null;
+  const { offers, purchase, manageUrl } = billing;
+  if (!offers.length && !purchase) return null;
+  return (
+    <Group title={purchase ? "Billing" : "Upgrade"}>
+      {waiting && (
+        <p className="ok" role="status">
+          {looks < LOOKS ? "Thank you. Waiting for the payment to be confirmed…" : "The payment isn’t confirmed yet. It can take up to an hour; you don’t need to pay again."}
+        </p>
+      )}
+      {purchase && <p className={purchase.status === "past_due" ? "error" : undefined}>{describePurchase(purchase)}</p>}
+      {offers.length > 0 && !waiting && (
+        <ul className="list">
+          {offers.map((offer) => (
+            <li className="item" key={offer.id}>
+              <div className="grow">
+                <strong>{offer.label}</strong>
+                <small>{offer.price}, plus any sales tax</small>
+              </div>
+              <button type="button" className={purchase ? undefined : "primary"} aria-label={`Choose ${offer.label}`} disabled={opening !== null} onClick={() => void choose(offer.id)}>
+                {opening === offer.id ? "Opening…" : "Choose"}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && <p className="error">{error}</p>}
+      {manageUrl && (
+        <>
+          <div className="row">
+            <a className="button secondary" href={manageUrl} target="_blank" rel="noreferrer">
+              Manage billing
+            </a>
+          </div>
+          <p className="muted small">Invoices, payment method and cancelling. Sign in there with the email address you paid with.</p>
         </>
       )}
     </Group>

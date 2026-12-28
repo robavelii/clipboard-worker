@@ -470,6 +470,35 @@ export interface AccountPlan {
   pins?: number;
 }
 
+/** What an account has paid for, on a server with billing. */
+export interface AccountPurchase {
+  kind: "yearly" | "lifetime";
+  /** `past_due`: a renewal failed and is being tried again. */
+  status: string;
+  /** End of the time paid for; null for a lifetime purchase. */
+  endsAt: number | null;
+  renews: boolean;
+}
+
+/**
+ * GET /api/billing: what this account can buy and has bought. No route here
+ * answers it: a server that sells plans adds one of its own (decisions §71).
+ */
+export interface AccountBilling {
+  offers: { id: string; label: string; price: string }[];
+  purchase: AccountPurchase | null;
+  /** Where the buyer finds invoices, the payment method and cancelling; null with nothing bought. */
+  manageUrl: string | null;
+}
+
+/** POST /api/billing/checkout: the page to pay on. */
+export interface CheckoutRequest {
+  offer: string;
+}
+export interface CheckoutResponse {
+  url: string;
+}
+
 /** PATCH /api/devices/:id */
 export interface RenameDeviceRequest {
   name: string;
